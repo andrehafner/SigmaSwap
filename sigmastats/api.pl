@@ -297,8 +297,8 @@ sub alerts_view {
     my $asset  = (defined $v->{asset} && !ref $v->{asset} && grep { $_ eq $v->{asset} } @assets) ? $v->{asset} : ERG;
     my $now    = asset_price($reg, $asset);
     my @form = (
-        child(O(type => 'DropDownList', id => 'asset', value => $asset, onValueChanged => 'alerts',
-                entries => O(map { $_ => ($_ eq ERG ? 'ERG, in SigUSD (ErgoDex pool)' : $reg->{tokens}{$_}{label} . ', priced in ERG') } @assets)),
+        child(dd3(O(type => 'DropDownList', id => 'asset', value => $asset, onValueChanged => 'alerts',
+                entries => O(map { $_ => ($_ eq ERG ? 'ERG, in SigUSD (ErgoDex pool)' : $reg->{tokens}{$_}{label} . ', priced in ERG') } @assets)), searchable => 1),
               align => 'JUSTIFY'),
     );
     if ($now) {
@@ -322,7 +322,7 @@ sub act_app {
     out_json(O(
         manifest => O(
             appName => 'SigmaStats', appDescription => 'Ergo network figures, your portfolio and price alerts.',
-            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(2),
+            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(v3(3, 2)),
             targetCanvasDimension => 'COMPACT_WIDTH', cacheLifetime => N(0),
             notificationCheckUrl => "$API?action=notify",
         ),

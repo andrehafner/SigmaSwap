@@ -16,7 +16,7 @@ use AppConfig qw(cfg chain);
 
 my $ERG_ID = '0' x 64;
 
-our @EXPORT = qw(wallet_version wallet_at_least note_is_ours get_pools registry watch_add notifications notify_json order_register O N TRUE FALSE enc enc_str out_json die_json success_json fmt_amount cache_dir label child column row card button kv_row new_nonce record_file save_record load_record);
+our @EXPORT = qw(mosaik_version m3 v3 icon notice dd3 status_title live_box wallet_version wallet_at_least note_is_ours get_pools registry watch_add notifications notify_json order_register O N TRUE FALSE enc enc_str out_json die_json success_json fmt_amount cache_dir label child column row card button kv_row new_nonce record_file save_record load_record);
 
 sub O     { my @kv = @_; my @o; while (@kv) { my ($k, $v) = splice(@kv, 0, 2); push @o, $k, $v if defined $v } return bless \@o, 'JObj' }
 
@@ -83,10 +83,100 @@ sub cache_dir {
     return (-d $dir && -w $dir) ? $dir : undef;
 }
 
+# ---- which Mosaik version is asking
+# The wallet sends the Mosaik version it implements with every request (header
+# Mosaik-mosaikVersion). Ergo wallet 2.5.1 and older send 2. Version 3 adds status
+# colours, small and fixed-width text, more icons, tinted cards, dropdown lists as
+# segmented controls or searchable lists with logos, and content that refreshes itself.
+#
+# A wallet cannot read a view that contains a colour, text style, button style or icon
+# it does not know, so everything new is sent to version 3 wallets ONLY. For any other
+# wallet (older, or one that does not say) the helpers below produce exactly what they
+# produced before version 3 existed.
+
+sub mosaik_version {
+    my $v = $ENV{HTTP_MOSAIK_MOSAIKVERSION};
+    return (defined $v && $v =~ /^(\d{1,3})\z/) ? $1 + 0 : 0;
+}
+
+sub m3 { return mosaik_version() >= 3 ? 1 : 0 }
+
+# v3(new, old): the first for a Mosaik 3 wallet, the second for every other wallet
+sub v3 { return m3() ? $_[0] : $_[1] }
+
+# What an older wallet gets in place of a version 3 value
+my %OLD_COLOR = (SUCCESS => undef, WARNING => 'PRIMARY', ERROR => 'PRIMARY');
+my %OLD_STYLE = (CAPTION => 'BODY2', MONOSPACE => 'BODY2');
+my %OLD_ICON  = (CHECK => 'INFO', CHECK_CIRCLE => 'INFO', CLOCK => 'INFO', OPEN_EXTERNAL => 'FORWARD',
+                 SWAP_VERTICAL => 'SWITCH', LOCK => 'INFO', CHART => 'INFO');
+
+sub _color { my ($c) = @_; return (defined $c && exists $OLD_COLOR{$c} && !m3()) ? $OLD_COLOR{$c} : $c }
+sub _style { my ($s) = @_; return (defined $s && exists $OLD_STYLE{$s} && !m3()) ? $OLD_STYLE{$s} : $s }
+
 sub label {
     my ($text, $style, %o) = @_;
-    return O(type => 'Label', id => $o{id}, text => $text, style => $style || 'BODY1',
-             textColor => $o{color}, textAlignment => $o{talign}, maxLines => $o{lines} ? N($o{lines}) : undef);
+    return O(type => 'Label', id => $o{id}, text => $text, style => _style($style) || 'BODY1',
+             textColor => _color($o{color}), textAlignment => $o{talign}, maxLines => $o{lines} ? N($o{lines}) : undef);
+}
+
+sub icon {
+    my ($type, %o) = @_;
+    $type = $OLD_ICON{$type} if exists $OLD_ICON{$type} && !m3();
+    return O(type => 'Icon', icon => $type, size => $o{size} || 'SMALL', tintColor => _color($o{color}));
+}
+
+# A warning the user must not miss. Version 3: a tinted card. Before: an icon and red text.
+#   notice($text, style => 'BODY2BOLD', color => 'WARNING' (default) | 'ERROR' | 'SUCCESS', icon => 'WARN')
+sub notice {
+    my ($text, %o) = @_;
+    my $style = $o{style} || 'BODY2';
+    my $color = $o{color} || 'WARNING';
+    my $glyph = $o{icon} || 'WARN';
+    if (m3()) {
+        return child(card(column([ child(row([
+            icon($glyph, color => $color),
+            child(label($text, $style), weight => N(1)),
+        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY') ], padding => 'HALF_DEFAULT'), tint => $color), align => 'JUSTIFY');
+    }
+    return child(row([
+        icon($glyph, color => 'PRIMARY'),
+        child(label($text, $style, color => 'PRIMARY'), weight => N(1)),
+    ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY');
+}
+
+# Version 3 properties of a DropDownList, added for version 3 wallets only:
+#   dd3($list, style => 'SEGMENTED')
+#   dd3($list, searchable => 1, details => O(key => 'second line', ...), images => O(key => 'url', ...))
+sub dd3 {
+    my ($list, %o) = @_;
+    return $list unless m3();
+    push @$list, style => $o{style} if $o{style};
+    push @$list, entryDetails => $o{details} if $o{details} && @{ $o{details} };
+    push @$list, entryImages  => $o{images}  if $o{images}  && @{ $o{images} };
+    push @$list, searchable => TRUE if $o{searchable};
+    return $list;
+}
+
+# The heading of a status card. Version 3 adds an icon and a colour for the outcome:
+#   status_title('Swap complete', 'done' | 'wait' | 'fail' | undef)
+sub status_title {
+    my ($title, $kind) = @_;
+    my %look = (done => [ 'CHECK_CIRCLE', 'SUCCESS' ], wait => [ 'CLOCK', undef ], fail => [ 'ERROR', 'ERROR' ]);
+    my $l = (m3() && defined $kind) ? $look{$kind} : undef;
+    return child(label($title, 'BODY1BOLD'), align => 'START') unless $l;
+    return child(row([ icon($l->[0], color => $l->[1]), child(label($title, 'BODY1BOLD', color => $l->[1]), weight => N(1)) ],
+                     spacing => 'HALF_DEFAULT'), align => 'JUSTIFY');
+}
+
+# Content that keeps itself up to date (version 3 only): after $seconds the wallet
+# fetches $url, which answers with a view that takes this box's place. That view is
+# another live_box while there is something to wait for, and plain content when done.
+# For any other wallet this is just $content.
+sub live_box {
+    my ($content, $url, $seconds) = @_;
+    return $content unless m3() && defined $url;
+    return O(type => 'LazyLoadBox', url => $url, loadDelay => N($seconds || 10), errorView => $content,
+             children => [ child($content, hAlign => 'JUSTIFY') ]);
 }
 
 sub child { my ($el, %layout) = @_; push @$el, map { $_ => $layout{$_} } sort keys %layout; return $el }
@@ -98,7 +188,10 @@ sub column {
 
 sub row  { my ($children, %o) = @_; return O(type => 'Row', id => $o{id}, spacing => $o{spacing}, children => $children) }
 
-sub card { my ($content, %o) = @_; return O(type => 'Card', id => $o{id}, padding => $o{padding}, children => [$content]) }
+sub card {    # tint (a status colour) makes it a banner; older wallets ignore it, and are not sent it
+    my ($content, %o) = @_;
+    return O(type => 'Card', id => $o{id}, padding => $o{padding}, tint => (m3() ? $o{tint} : undef), children => [$content]);
+}
 
 sub button {
     my ($text, $on_click, %o) = @_;

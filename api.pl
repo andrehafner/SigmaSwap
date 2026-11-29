@@ -41,6 +41,8 @@ use MosaikKit;
 use constant APP_VERSION => 13;     # bump when the Mosaik view changes: open wallets reload
 use constant ERG         => '0' x 64;
 use constant SLIPPAGE    => (50 => '0.5%', 100 => '1%', 300 => '3%', 1000 => '10%');
+use constant STATUS_POLL     => 10;      # Mosaik 3: seconds between a status card's own checks
+use constant STATUS_POLL_MAX => 1800;    # ... and how long after signing it keeps checking
 
 $CGI::POST_MAX        = 64 * 1024;
 $CGI::DISABLE_UPLOADS = 1;
@@ -85,6 +87,7 @@ my %actions = (
     'orders'  => \&act_orders,
     'home'    => \&act_home,
     'status'  => \&act_status,
+    'live'    => sub { act_status(1) },    # Mosaik 3: a status card keeping itself up to date
     'hop2'    => \&act_hop2,
     'ergopay' => \&act_ergopay,
     'pools'   => \&act_pools,
@@ -247,7 +250,21 @@ sub token_dropdown {
         ? sort { ($b eq ERG) <=> ($a eq ERG) || lc $reg->{tokens}{$a}{label} cmp lc $reg->{tokens}{$b}{label} || $a cmp $b } @$ids
         : sort { ($b eq ERG) <=> ($a eq ERG) || $liq{$b} <=> $liq{$a} || $a cmp $b } @$ids;
     return O(type => 'DropDownList', id => $id, value => $value, onValueChanged => 'refresh',
-             placeholder => $placeholder, entries => O(map { $_ => $label{$_} } @sorted));
+             placeholder => $placeholder, entries => O(map { $_ => $label{$_} } @sorted)) unless m3();
+
+    # Mosaik 3: the token's name with its logo, the pool size on a second line, and a search field
+    my (@detail, @image);
+    for my $t (@sorted) {
+        my ($nano, $est) = ($t eq ERG && !defined $other) ? () : pool_erg($reg, token_pool($reg, $t, $other));
+        my @d = defined $nano ? ('Pool: ' . fmt_liq($nano, $est)) : ();
+        push @d, 'via ERG' if defined $other && can_hop($reg, $other, $t);
+        push @detail, $t => join("  \x{00B7}  ", @d) if @d;
+        my $icon = icon_path($t);
+        push @image, $t => "$BASE/$icon" unless $icon eq 'icons/unknown.png';
+    }
+    return dd3(O(type => 'DropDownList', id => $id, value => $value, onValueChanged => 'refresh',
+                 placeholder => $placeholder, entries => O(map { $_ => $reg->{tokens}{$_}{label} } @sorted)),
+               searchable => 1, details => O(@detail), images => O(@image));
 }
 
 sub quote_placeholder {    # what the quote area shows before / after a preview
@@ -307,12 +324,8 @@ sub home_view {
         child(label('Your funds go into an ErgoDex order and a bot completes the swap for you, even when the pool '
                     . "is busy. Costs about $order_fee ERG extra. Pairs with ERG only. "
                     . 'You can cancel while it is waiting.', 'BODY1'), align => 'START'),
-        child(row([
-            O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-            child(label('Warning: you can be front-run. A waiting order is public, so other traders can trade '
-                        . 'ahead of it and you may receive only your minimum amount instead of the quoted one.',
-                        'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY'),
+        notice('Warning: you can be front-run. A waiting order is public, so other traders can trade '
+                        . 'ahead of it and you may receive only your minimum amount instead of the quoted one.', style => 'BODY2BOLD'),
         button('Place an order', 'goOrder', style => 'SECONDARY'),
     ], padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), align => 'JUSTIFY');
 
@@ -357,11 +370,7 @@ sub main_view {
         child(label($LIMIT ? 'Limit order' : $order ? 'Order' : 'Direct swap', 'HEADLINE2'), weight => N(1)),
         button('Change', 'home', style => 'TEXT'),
     ]), align => 'JUSTIFY');
-    push @kids, child(row([
-        O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-        child(label('A waiting order can be front-run: you may receive only your minimum amount.',
-                    'BODY2', color => 'PRIMARY'), weight => N(1)),
-    ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY') if $order;
+    push @kids, notice('A waiting order can be front-run: you may receive only your minimum amount.', style => 'BODY2') if $order;
 
     # ---- wallet
     push @kids, child(card(column([
@@ -382,9 +391,11 @@ sub main_view {
     my @form = (
         $SIMPLE ? () : (
             child(label('Sort tokens by', 'BODY1BOLD'), align => 'START'),
-            child(O(type => 'DropDownList', id => 'sort', value => $sort, onValueChanged => 'refresh',
-                    entries => O(liq => 'Most liquidity first', az => 'Name (A to Z)')), align => 'JUSTIFY'),
-            child(label('The amount next to each token is the ERG held in its pool. A small pool means a worse '
+            child(dd3(O(type => 'DropDownList', id => 'sort', value => $sort, onValueChanged => 'refresh',
+                        entries => O(liq => v3('Most liquidity', 'Most liquidity first'), az => 'Name (A to Z)')),
+                      style => 'SEGMENTED'), align => 'JUSTIFY'),
+            child(label(v3('Each token is listed with the ERG held in its pool', 'The amount next to each token is the ERG held in its pool')
+                        . '. A small pool means a worse '
                         . 'price, and a copy of a well-known token usually has a small pool.',
                         'BODY2', color => 'SECONDARY'), align => 'START'),
         ),
@@ -437,8 +448,8 @@ sub main_view {
     # simple mode has no slippage control: the 1 % default applies
     push @form,
         child(label($order ? 'Slippage tolerance (sets your minimum)' : 'Slippage tolerance', 'BODY1BOLD'), align => 'START'),
-        child(O(type => 'DropDownList', id => 'slippage', value => "$s->{slippage}", onValueChanged => 'clearQuote',
-                entries => O(map { $_ => $slip{$_} } sort { $a <=> $b } keys %slip)), align => 'JUSTIFY')
+        child(dd3(O(type => 'DropDownList', id => 'slippage', value => "$s->{slippage}", onValueChanged => 'clearQuote',
+                    entries => O(map { $_ => $slip{$_} } sort { $a <=> $b } keys %slip)), style => 'SEGMENTED'), align => 'JUSTIFY')
         unless $SIMPLE || $LIMIT;    # a limit order's minimum is its price
     push @kids, child(card(column(\@form, padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), align => 'JUSTIFY');
 
@@ -500,7 +511,7 @@ sub act_app {
             appDescription        => 'Swap ERG and Ergo tokens on the ErgoDex liquidity pools.',
             iconUrl               => "$BASE/icon.png",
             appVersion            => N(APP_VERSION),
-            targetMosaikVersion   => N(2),
+            targetMosaikVersion   => N(v3(3, 2)),
             targetCanvasDimension => 'COMPACT_WIDTH',
             cacheLifetime         => N(3600),
             notificationCheckUrl  => "$API?action=notify",
@@ -569,18 +580,38 @@ sub act_flip {
 # afterwards the status screen looks the transaction up on the chain.
 
 
-sub status_box {
-    my ($title, $lines, $buttons) = @_;
-    my @rows = (child(label($title, 'BODY1BOLD'), align => 'START'));
+# $kind ('done', 'wait', 'fail') gives a Mosaik 3 wallet an icon and a colour for the outcome.
+# $live_url makes the card refresh itself in a Mosaik 3 wallet (see live_box): the user
+# does not have to tap "Refresh status" while a transaction is on its way.
+sub status_card {
+    my ($title, $lines, $buttons, $kind, $live_url) = @_;
+    my @rows = (status_title($title, $kind));
     push @rows, map { child(ref $_ ? $_ : label($_, 'BODY1'), align => 'START') } @$lines;
+    push @rows, child(label('This updates by itself.', 'CAPTION', color => 'SECONDARY'), align => 'START') if m3() && defined $live_url;
     push @rows, @$buttons;
+    return live_box(card(column(\@rows, padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), $live_url, STATUS_POLL);
+}
+sub status_box {
+    my ($title, $lines, $buttons, $kind, $live_url) = @_;
     return O(type => 'Box', id => 'quote',
-             children => [ child(card(column(\@rows, padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), hAlign => 'JUSTIFY') ]);
+             children => [ child(status_card($title, $lines, $buttons, $kind, $live_url), hAlign => 'JUSTIFY') ]);
+}
+# Answers a status request. Asked by a button it replaces the status area; asked by the
+# card itself (action=live, Mosaik 3) it answers with the card that takes its place.
+sub status_out {
+    my ($live, $title, $lines, $buttons, $kind, $live_url, @extra) = @_;
+    return out_json(O(actions => [ base_actions(), @extra ], view => status_card($title, $lines, $buttons, $kind, $live_url))) if $live;
+    mosaik_replace(status_box($title, $lines, $buttons, $kind, $live_url), @extra);
 }
 
 sub act_status {
+    my ($live) = @_;    # 1 = asked by the status card itself, see status_out
     my $nonce = $cgi->url_param('n');
-    return mosaik_dialog('Unknown swap.') unless defined $nonce && $nonce =~ /^[0-9a-f]{32}\z/;
+    if (!(defined $nonce && $nonce =~ /^[0-9a-f]{32}\z/)) {
+        return $live ? out_json(O(view => O(type => 'Box'))) : mosaik_dialog('Unknown swap.');
+    }
+    # the address a Mosaik 3 wallet asks to keep the card up to date, and for how long it may
+    my $live_url = "$API?action=live&mode=$MODE_Q&simple=$SIMPLE&n=$nonce";
     my $reg    = registry();
     my $self   = O(type => 'BackendRequestAction', url => "$API?action=status&mode=$MODE_Q&simple=$SIMPLE&n=$nonce", id => 'status', postValues => 'NONE');
     my $again  = button('Refresh status', 'status', style => 'SECONDARY');
@@ -591,12 +622,16 @@ sub act_status {
     my $hop = $rec && $rec->{hop};
     my $next = ($rec && ($rec->{next} // '') =~ /^[0-9a-f]{64}\z/) ? $reg->{tokens}{ $rec->{next} } : undef;
     if (!$rec) {
-        return mosaik_replace(status_box("Waiting for your wallet", [
+        return status_out($live, "Waiting for your wallet", [
             "Your wallet has not picked up this $what yet. If you cancelled signing, nothing happened.",
-        ], [ $again, $new ]), $self);
+        ], [ $again, $new ], 'wait', undef, $self);
     }
     my $r = chain('status', { map { $_ => $rec->{$_} } qw(tx_id watch_box order_box mode address to) });
-    return mosaik_dialog($r->{error} || 'Could not check the status. Please try again.') unless $r->{ok};
+    if (!$r->{ok}) {
+        # the card asked by itself: say so in the card and stop asking, the button still works
+        return status_out(1, 'Could not check the status', [ $r->{error} || 'Please try again.' ], [ $again, $new ], undef, undef, $self) if $live;
+        return mosaik_dialog($r->{error} || 'Could not check the status. Please try again.');
+    }
 
     my $summary = describe_amount($reg, $rec->{from}, $rec->{amount}) . " \x{2192} " . ($rec->{to} =~ /^[0-9a-f]{64}\z/ ? ($reg->{tokens}{ $rec->{to} }{ticker} // 'token') : 'token');
     my $web = cfg('EXPLORER_WEB_URL', 'https://explorer.ergoplatform.com/en/transactions/');
@@ -605,6 +640,7 @@ sub act_status {
     my $age   = time - ($rec->{t} || time);
     my $state = $r->{state} // 'unknown';
     my ($title, @lines, @buttons);
+    my ($kind, $keep) = (undef, 0);    # Mosaik 3: the outcome's look, and whether the card keeps asking
     my $step2;
     if ($next) {
         push @extra, O(type => 'BackendRequestAction', url => "$API?action=hop2&mode=direct&simple=$SIMPLE&n=$nonce", id => 'hop2', postValues => 'VALID');
@@ -616,12 +652,14 @@ sub act_status {
         @lines   = ($summary, 'You received ' . describe_amount($reg, $rec->{to}, $rec->{out}) . '.');
         push @lines, "Now swap that ERG for $next->{ticker} to finish." if $next;
         @buttons = ($next ? $step2 : (), $view, $new);
+        $kind    = 'done';
     }
     elsif ($state eq 'executed') {
         $title   = $hop ? 'Swap complete' : 'Order executed';
         @lines   = ($summary, defined $r->{received} ? 'You received ' . describe_amount($reg, $rec->{to}, $r->{received}) . '.'
                                                      : 'The bot completed your order.');
         @buttons = ($view, $new);
+        $kind    = 'done';
     }
     elsif ($state eq 'order_open' || $state eq 'executing') {
         $title   = $hop ? ($state eq 'executing' ? 'Second swap is being completed' : 'First swap done, second is waiting for a bot')
@@ -630,6 +668,7 @@ sub act_status {
                               . 'This usually takes a few minutes. If the price is below your minimum it waits; '
                               . 'you can cancel it under "My open orders"' . ($hop ? ' and take the ERG.' : '.'));
         @buttons = ($again, $view, $new);
+        ($kind, $keep) = ('wait', 1);
     }
     elsif ($state eq 'cancelled') {
         $title   = 'Order cancelled';
@@ -642,6 +681,7 @@ sub act_status {
         @lines   = ($summary, 'Waiting for the next block (about two minutes).');
         push @lines, 'You can sign step 2 now, without waiting. If step 1 fails after all, step 2 fails with it and nothing is spent.' if $next;
         @buttons = ($next ? $step2 : (), $again, $view, $new);
+        ($kind, $keep) = ('wait', 1);
     }
     elsif ($state eq 'failed') {
         $title   = ($MODE eq 'order' && !$hop) ? 'Order was not placed' : 'Swap did not go through';
@@ -649,20 +689,25 @@ sub act_status {
                         ? 'The funds it needed were spent by another transaction first. Nothing was lost. Preview again.'
                         : 'Someone else traded in this pool first. Nothing was spent. Preview again for a fresh price.');
         @buttons = (button('Preview again', 'preview'), $new);
+        $kind    = 'fail';
     }
     elsif ($age < 180) {
         $title   = 'Waiting for the network';
         @lines   = ($summary, 'Your transaction has not shown up yet. This can take a moment after signing. '
                               . 'If you cancelled signing, nothing happened.');
         @buttons = ($again, $new);
+        ($kind, $keep) = ('wait', 1);
     }
     else {
         $title   = 'Not found on the network';
         @lines   = ($summary, 'Your transaction never appeared. If you cancelled signing, nothing happened. '
                               . "Otherwise check your wallet's history before trying again.");
         @buttons = ($again, $new);
+        $kind    = 'fail';
     }
-    mosaik_replace(status_box($title, \@lines, \@buttons), @extra);
+    # an order can wait for hours: the card stops asking after a while, the button stays
+    $keep = 0 if $age > STATUS_POLL_MAX;
+    status_out($live, $title, \@lines, \@buttons, $kind, $keep ? $live_url : undef, @extra);
 }
 
 # A -> ERG -> B, one signature (see can_hop). The preview prices both swaps; the
@@ -1002,7 +1047,7 @@ sub act_orders {
             O(type => 'HorizontalRule', vPadding => 'QUARTER_DEFAULT'),
             child(label('Sell ' . describe_amount($reg, $o->{from}, $o->{amount}) . ' for at least '
                         . describe_amount($reg, $o->{to}, $o->{min_out}), 'BODY1'), align => 'START'),
-            button('Cancel and refund', "refund$n", style => 'SECONDARY');
+            button('Cancel and refund', "refund$n", style => v3('DESTRUCTIVE', 'SECONDARY'));
     }
     push @rows, child(label('No open orders on this address. Executed and cancelled orders disappear from this list.',
                             'BODY2', color => 'SECONDARY'), align => 'START') unless $n;

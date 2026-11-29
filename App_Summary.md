@@ -34,6 +34,15 @@
   through SigmaSwap when the pool can pay their minimum, by broadcasting a transaction that needs
   no key. This is the one place the server sends a transaction to the network itself.
 
+- **Two looks, one app (Mosaik 2 and 3).** The wallet says which Mosaik version it implements with every request
+  (`Mosaik-mosaikVersion`). Ergo wallet 2.5.1 and older say 2 and get the screens exactly as before. A wallet that
+  says 3 gets the same screens and functions with the newer elements: a searchable token list with logos and pool
+  sizes, slippage and similar choices as a row of segments, warnings as tinted banners, a coloured outcome on the
+  status card, and a status card that refreshes itself (the wallet asks `api.pl?action=live` every 10 seconds for up
+  to 30 minutes, while a transaction or order is on its way). The decision is made in `MosaikKit.pm` (`m3`, `v3`,
+  `notice`, `dd3`, `status_title`, `live_box`): nothing new is ever sent to a wallet that did not say 3, because an
+  older wallet cannot open a screen containing a colour, text style or icon it does not know.
+
 ## 2. Roles & permissions
 
 - **Anonymous user** (the only role): view pairs, get a quote, request a swap / order / order-refund
