@@ -191,12 +191,8 @@ sub home_view {
             child(label('Add liquidity', 'HEADLINE2'), align => 'START'),
             child(label('Put two tokens into a pool, in the pool\'s current ratio. You receive LP tokens that stand '
                         . 'for your share, and your share earns the pool\'s trading fees.', 'BODY1'), align => 'START'),
-            child(row([
-                O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-                child(label('When the price moves, the pool rebalances: you get back a different mix of the two '
-                            . 'tokens than you put in, which can be worth less than simply holding them.',
-                            'BODY2', color => 'PRIMARY'), weight => N(1)),
-            ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY'),
+            notice('When the price moves, the pool rebalances: you get back a different mix of the two '
+                            . 'tokens than you put in, which can be worth less than simply holding them.', style => 'BODY2'),
             button('Add liquidity', 'goAdd'),
         ], padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), align => 'JUSTIFY'),
         child(card(column([
@@ -219,8 +215,8 @@ sub add_view {
         address_card($addr, 'goAdd'),    # a new address reloads the form: the balances shown belong to it
         child(card(column([
             child(label('Pool', 'BODY1BOLD'), align => 'START'),
-            child(O(type => 'DropDownList', id => 'pool', value => $sel ? $sel->[0] : undef, onValueChanged => 'goAdd',
-                    placeholder => 'Select pool', entries => O(map { $_->[0] => $_->[1] } @$pools)), align => 'JUSTIFY'),
+            child(dd3(O(type => 'DropDownList', id => 'pool', value => $sel ? $sel->[0] : undef, onValueChanged => 'goAdd',
+                    placeholder => 'Select pool', entries => O(map { $_->[0] => $_->[1] } @$pools)), searchable => 1), align => 'JUSTIFY'),
         ], padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), align => 'JUSTIFY'),
         child(amounts_view($reg, $v, $sel), align => 'JUSTIFY'),
     ], id => 'main', padding => 'DEFAULT', spacing => 'DEFAULT');
@@ -296,7 +292,7 @@ sub act_app {
     out_json(O(
         manifest => O(
             appName => 'SigmaLP', appDescription => 'Add and remove liquidity on the ErgoDex pools.',
-            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(2),
+            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(v3(3, 2)),
             targetCanvasDimension => 'COMPACT_WIDTH', cacheLifetime => N(3600),
             notificationCheckUrl => "$API?action=notify",
         ),
