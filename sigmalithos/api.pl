@@ -424,8 +424,8 @@ sub trade_view {
     }
     my @form = (
         child(label('1 LIT = ' . fmt_amount($q->{price_9}, 9) . ' ERG on LithosDex', 'BODY1', color => 'PRIMARY'), align => 'START'),
-        child(O(type => 'DropDownList', id => 'side', value => $s->{side}, onValueChanged => 'goTrade',
-                entries => O(buy => 'Buy LIT with ERG', sell => 'Sell LIT for ERG')), align => 'JUSTIFY'),
+        child(dd3(O(type => 'DropDownList', id => 'side', value => $s->{side}, onValueChanged => 'goTrade',
+                entries => O(buy => 'Buy LIT with ERG', sell => 'Sell LIT for ERG')), style => 'SEGMENTED'), align => 'JUSTIFY'),
         child(label($buy ? 'ERG to spend' : 'LIT to sell', 'BODY1BOLD'), align => 'START'),
         child(O(type => 'DecimalInputField', id => 'amount_9', value => defined $s->{amount} ? N($s->{amount}) : undef,
                 placeholder => $buy ? 'Amount of ERG' : 'Amount of LIT', onValueChanged => 'clearResult', onImeAction => 'preview',
@@ -435,8 +435,8 @@ sub trade_view {
         if defined $q->{balance_erg} && defined $q->{balance_lit};
     push @form,
         child(label('Slippage tolerance (sets your minimum)', 'BODY1BOLD'), align => 'START'),
-        child(O(type => 'DropDownList', id => 'slippage', value => "$s->{slippage}", onValueChanged => 'clearResult',
-                entries => O(map { $_ => $slip{$_} } sort { $a <=> $b } keys %slip)), align => 'JUSTIFY');
+        child(dd3(O(type => 'DropDownList', id => 'slippage', value => "$s->{slippage}", onValueChanged => 'clearResult',
+                entries => O(map { $_ => $slip{$_} } sort { $a <=> $b } keys %slip)), style => 'SEGMENTED'), align => 'JUSTIFY');
     push @kids, child(card(column(\@form, padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), align => 'JUSTIFY');
     push @kids, child($result || O(type => 'Box', id => 'result', children => [ button('Preview', 'preview') ]), align => 'JUSTIFY');
     push @kids, child(O(type => 'Box', id => 'orders', children => [ $s->{address} ? button('My open orders', 'orders', style => 'TEXT') : () ]), align => 'JUSTIFY');
@@ -458,7 +458,7 @@ sub act_app {
         return out_json(O(
             manifest => O(
                 appName => 'SigmaFi', appDescription => 'Peer-to-peer loans on Ergo: borrow ERG against tokens, lend it, or post an offer to lend.',
-                iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(2),
+                iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(v3(3, 2)),
                 targetCanvasDimension => 'COMPACT_WIDTH', cacheLifetime => N(0),
                 notificationCheckUrl => "$API?action=notify",
             ),
@@ -469,7 +469,7 @@ sub act_app {
     out_json(O(
         manifest => O(
             appName => 'SigmaLithos', appDescription => 'The Lithos mining pool: dashboard, your payouts, and LIT trading.',
-            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(2),
+            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(v3(3, 2)),
             targetCanvasDimension => 'COMPACT_WIDTH', cacheLifetime => N(0),
             notificationCheckUrl => "$API?action=notify",
         ),
@@ -555,11 +555,7 @@ sub act_quote {
             push @extra, O(type => 'BackendRequestAction', url => "$API?action=status&n=$nonce", id => 'status', postValues => 'NONE');
         }
         push @extra, O(type => 'ErgoPayAction', url => $url, id => 'pay', onFinished => $ok ? 'status' : 'goTrade');
-        push @rows, child(row([
-            O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-            child(label("$WALLET_NOTE Other builds stop with an error and nothing is sent.",
-                        'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY');
+        push @rows, notice("$WALLET_NOTE Other builds stop with an error and nothing is sent.", style => 'BODY2BOLD');
         if ($direct) {
             my $dmin = Math::BigInt->new($q->{direct_out})->bmul(10000 - $s->{slippage})->bdiv(10000);
             $dmin = Math::BigInt->new(1) if $dmin->is_zero;
@@ -609,7 +605,7 @@ sub act_orders {
         push @rows,
             O(type => 'HorizontalRule', vPadding => 'QUARTER_DEFAULT'),
             child(label($what, 'BODY1'), align => 'START'),
-            button('Cancel and take it back', "cancel$n", style => 'SECONDARY');
+            button('Cancel and take it back', "cancel$n", style => v3('DESTRUCTIVE', 'SECONDARY'));
         last if $n >= 20;
     }
     push @rows, note($liq ? 'No open liquidity orders on this address. An order that was filled is no longer listed: see "My positions".'
@@ -759,11 +755,7 @@ sub act_lendq {
         kv_row('Positions ahead of yours', commas($i->{backlog})),
         kv_row('Profit when it is used', "\x{2248} " . erg($profit, 4) . ' + block fees'),
         kv_row('Network fee', erg($fee)),
-        child(row([
-            O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-            child(label('This cannot be cancelled. The ERG and the LIT stay locked until a miner uses your position. How long that takes depends on the queue and on how often Lithos finds blocks: days at best, possibly much longer.',
-                        'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY'),
+        notice('This cannot be cancelled. The ERG and the LIT stay locked until a miner uses your position. How long that takes depends on the queue and on how often Lithos finds blocks: days at best, possibly much longer.', style => 'BODY2BOLD'),
         note('When it is used you get the LIT permit back at once, and the block\'s reward about a day later under "Collect rewards". The LIT '
              . 'price can change while it is locked. If Lithos stopped finding blocks, the position would simply keep waiting. Do not open a second '
              . 'position from this address anywhere else while this one is open: Lithos\'s rules forfeit a duplicate.'),
@@ -914,13 +906,10 @@ sub act_sforder {
         note(sf_rule($o)),
         note('You receive one bond token. Whoever holds it collects the repayment, so do not send it away or burn it. The reserve comes back '
              . 'with the repayment; if the loan is not repaid it pays whoever moves the collateral into the vault, which can be you, under "My loans".'),
-        child(row([
-            O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-            child(label((($o->{rule} // '') eq 'oracle'
+        notice((($o->{rule} // '') eq 'oracle'
                           ? 'The collateral is SigUSD, counted at 1 USD each. '
                           : 'Nothing checks what this collateral is worth: judge the token yourself. A worthless token is all you get if the borrower does not repay. ')
-                        . 'The borrower may also repay early, in full.', 'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY'),
+                        . 'The borrower may also repay early, in full.', style => 'BODY2BOLD'),
     );
     my @extra;
     if (!$addr)                 { push @rows, label('Choose your wallet address above to lend.', 'BODY1', talign => 'CENTER') }
@@ -1006,12 +995,8 @@ sub act_sfoq {
         kv_row('Per loan, from the offer', '0.005 ERG matching fee'),
         kv_row('', '0.05 ERG reserve, returned with the repayment'),
         kv_row('Network fee', erg($fee)),
-        child(row([
-            O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-            child(label('Once a borrower takes a loan, that ERG is lent until the loan is repaid or its collateral is taken. If the '
-                        . 'borrower does not repay you receive SigUSD, not ERG. Keep the bond tokens that arrive: they are your claims.',
-                        'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY'),
+        notice('Once a borrower takes a loan, that ERG is lent until the loan is repaid or its collateral is taken. If the '
+                        . 'borrower does not repay you receive SigUSD, not ERG. Keep the bond tokens that arrive: they are your claims.', style => 'BODY2BOLD'),
         note('Whoever matches a request with your offer chooses nothing: the contract only lets them make loans on your terms or better. '
              . 'The interest is measured after the matching fee. The unused part is listed under "My loans", where you can cancel it; '
              . 'after it closes anyone may return it to you for 0.005 ERG.'),
@@ -1144,11 +1129,8 @@ sub act_sfbq {
         kv_row('Request open for', "$f->{open} days"),
         kv_row('Held with the request', erg(6000000)),
         kv_row('Network fee', erg($fee)),
-        child(row([
-            O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-            child(label('Repay in full before maturity, under "My loans". After maturity you can no longer repay and the lender takes ALL the '
-                        . 'collateral, whatever it is worth by then.', 'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-        ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY'),
+        notice('Repay in full before maturity, under "My loans". After maturity you can no longer repay and the lender takes ALL the '
+                        . 'collateral, whatever it is worth by then.', style => 'BODY2BOLD'),
         note('Nothing is lent until a lender funds the request. Until then you can cancel it under "My loans" and get everything back except '
              . 'the network fees. If nobody funds it, anyone may return it to you after it closes, for 0.005 ERG of what is held with it.'),
     );

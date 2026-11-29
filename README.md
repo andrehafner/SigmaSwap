@@ -1,7 +1,7 @@
 # SigmaSwap
 
 Seven small apps for the [Ergo](https://ergoplatform.org) blockchain that run **inside the Ergo wallet
-app** (as [Mosaik](https://github.com/MrStahlfelge/mosaik) dApps). You fill in a form in the wallet,
+app** (as [Mosaik](https://github.com/andrehafner/mosaik) dApps). You fill in a form in the wallet,
 the app prepares a transaction, and your wallet shows it and signs it.
 
 | App | What it does | Open in the wallet's dApps section |

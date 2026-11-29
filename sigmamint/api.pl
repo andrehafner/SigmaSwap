@@ -356,7 +356,7 @@ sub act_app {
     out_json(O(
         manifest => O(
             appName => 'SigmaMint', appDescription => 'Mint your own tokens and NFTs on Ergo.',
-            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(2),
+            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(v3(3, 2)),
             targetCanvasDimension => 'COMPACT_WIDTH', cacheLifetime => N(3600),
             notificationCheckUrl => "$API?action=notify",
         ),
