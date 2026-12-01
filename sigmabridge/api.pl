@@ -783,11 +783,8 @@ sub ch_view {
                                 : 'Changelly is not answering right now. Please try again later.', 'BODY1', talign => 'CENTER');
         return column(\@kids, id => 'main', padding => 'DEFAULT', spacing => 'DEFAULT');
     }
-    push @kids, child(row([
-        O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-        child(label('Changelly is a company that holds your ERG until it pays out. An exchange cannot be reversed, and a wrong '
-                    . 'receiving address loses the funds.', 'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-    ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY');
+    push @kids, notice('Changelly is a company that holds your ERG until it pays out. An exchange cannot be reversed, and a wrong '
+                    . 'receiving address loses the funds.', style => 'BODY2BOLD');
     push @kids, child(card(column([
         child(label('Your Ergo wallet', 'BODY1BOLD'), align => 'START'),
         O(type => 'ErgoAddressChooseButton', id => 'address', value => $s->{address}, onValueChanged => 'goCh',
@@ -808,8 +805,8 @@ sub ch_view {
     my @coins = grep { ref $_ eq 'HASH' && ($_->{c} // '') =~ /^[a-z0-9]{1,24}\z/ } @{ $list->{coins} };
     push @form,
         child(label('You receive', 'BODY1BOLD'), align => 'START'),
-        child(O(type => 'DropDownList', id => 'chcoin', value => $s->{coin} ? $s->{coin}{c} : undef, onValueChanged => 'goCh',
-                placeholder => 'Select coin', entries => O(map { $_->{c} => ch_name($_) } @coins)), align => 'JUSTIFY'),
+        child(dd3(O(type => 'DropDownList', id => 'chcoin', value => $s->{coin} ? $s->{coin}{c} : undef, onValueChanged => 'goCh',
+                placeholder => 'Select coin', entries => O(map { $_->{c} => ch_name($_) } @coins)), searchable => 1), align => 'JUSTIFY'),
         child(label('The same coin can be listed once per network (USDT on Ethereum, on Tron, and so on). Choose the entry for the '
                     . 'network your receiving wallet or exchange account really uses: sent to the wrong one, it is lost.',
                     'BODY2', color => 'SECONDARY'), align => 'START');
