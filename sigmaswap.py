@@ -2370,6 +2370,315 @@ def cmd_szstatus(req):
             "aml": o["aml"], "w_tx": o["w_tx"], "d_tx": o["d_tx"]}
 
 
+# -------------------------------------------------------------- Changelly ----
+# sigmabridge/: a second custodial exchange, changelly.com (API v2, JSON-RPC). ERG out only.
+# Every request is signed with the partner's RSA private key, which stays in a file on this
+# server (made by tools/changelly_check.py --generate). As with Swapuz, nothing Changelly answers
+# is taken on trust: the exchange it opens must be the one asked for before any payment is built.
+
+CHANGELLY_API = "https://api.changelly.com/v2"
+_CH_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+_ch_key_cache = {}
+
+
+def _ch_der(buf, pos):
+    tag, length = buf[pos], buf[pos + 1]
+    pos += 2
+    if length & 0x80:
+        n = length & 0x7F
+        length = int.from_bytes(buf[pos:pos + n], "big")
+        pos += n
+    return tag, buf[pos:pos + length], pos + length
+
+
+def _ch_der_len(n):
+    return bytes([n]) if n < 0x80 else bytes([0x80 | ((n.bit_length() + 7) // 8)]) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+
+
+def _ch_der_int(i):
+    raw = i.to_bytes(i.bit_length() // 8 + 1, "big")
+    return b"\x02" + _ch_der_len(len(raw)) + raw
+
+
+def _ch_key(cfg):
+    """(n, e, d) of the partner key: PKCS#8 DER in hex, as Changelly's own samples write it. Never logged."""
+    path = cfg.get("changelly_key_file") or ""
+    if path not in _ch_key_cache:
+        try:
+            with open(path) as fh:
+                der = bytes.fromhex("".join(fh.read(16384).split()))
+            _, outer, _ = _ch_der(der, 0)
+            _, _, pos = _ch_der(outer, 0)             # version
+            tag, _, pos = _ch_der(outer, pos)         # algorithm (PKCS#8) or the modulus (bare RSA key)
+            if tag == 0x30:
+                _, inner, _ = _ch_der(outer, pos)
+                _, outer, _ = _ch_der(inner, 0)
+            ints, pos = [], 0
+            while pos < len(outer) and len(ints) < 4:
+                _, val, pos = _ch_der(outer, pos)
+                ints.append(int.from_bytes(val, "big"))
+            if len(ints) < 4 or ints[1].bit_length() < 2000:
+                raise ValueError("not an RSA key")
+            _ch_key_cache[path] = (ints[1], ints[2], ints[3])
+        except (OSError, ValueError, IndexError):
+            _ch_key_cache[path] = None
+    if _ch_key_cache[path] is None:
+        raise SwapError("Changelly is not set up on this server.")
+    return _ch_key_cache[path]
+
+
+def changelly_call(cfg, method, params, timeout=HTTP_TIMEOUT):
+    """-> the `result` of a signed Changelly API call. Numbers are kept exact (Decimal).
+    A refusal Changelly words itself (amount below the minimum, pair closed) is passed on."""
+    import decimal
+    import hashlib
+    n, e, d = _ch_key(cfg)
+    body = json.dumps({"jsonrpc": "2.0", "id": "sigmaswap", "method": method, "params": params}).encode("utf-8")
+    pub = _ch_der_int(n) + _ch_der_int(e)
+    key_id = base64.b64encode(hashlib.sha256(b"\x30" + _ch_der_len(len(pub)) + pub).digest()).decode()
+    k = (n.bit_length() + 7) // 8
+    t = _CH_SHA256_PREFIX + hashlib.sha256(body).digest()
+    em = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
+    sig = base64.b64encode(pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big")).decode()
+    req = urllib.request.Request(cfg.get("changelly_api_url") or CHANGELLY_API, data=body, headers={
+        "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "sigmaswap/1.0",
+        "X-Api-Key": key_id, "X-Api-Signature": sig})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(8 * 1024 * 1024)
+    except urllib.error.HTTPError as err:
+        raw = err.read(64 * 1024)
+    try:
+        doc = json.loads(raw.decode("utf-8"), parse_float=decimal.Decimal)
+    except ValueError:
+        raise SwapError("Changelly is not answering right now. Please try again.")
+    if not isinstance(doc, dict) or "result" not in doc or doc.get("error"):
+        err = doc.get("error") if isinstance(doc, dict) else None
+        msg = _sz_text(err.get("message"), 200) if isinstance(err, dict) else ""
+        sys.stderr.write("sigmaswap.py changelly: %s refused: %s\n" % (method, msg or "no result"))
+        if msg and not any(w in msg.lower() for w in ("api key", "signature", "unauthorized", "not allowed", "internal")):
+            raise SwapError("Changelly: " + msg)
+        raise SwapError("Changelly could not do this right now. Please try again.")
+    return doc["result"]
+
+
+def _ch_ticker(v):
+    import re
+    return v if isinstance(v, str) and re.fullmatch(r"[a-z0-9]{1,24}", v) else None
+
+
+def cmd_chcoins(req):
+    """Coins Changelly pays out for ERG, reduced to what the form needs. The names are theirs."""
+    cfg = req["cfg"]
+    coins = changelly_call(cfg, "getCurrenciesFull", {}, timeout=60)
+    erg_ok, known = False, {}
+    for c in coins if isinstance(coins, list) else []:
+        if not isinstance(c, dict):
+            continue
+        t = _ch_ticker(c.get("name")) or _ch_ticker(c.get("ticker"))
+        if not t or not c.get("enabled"):
+            continue
+        if t == "erg":
+            erg_ok = bool(c.get("enabledFrom"))
+            continue
+        if not c.get("enabledTo"):
+            continue
+        extra = c.get("extraIdName")
+        chain = _sz_text(c.get("blockchain") or c.get("protocol"), 30)
+        sym = c.get("ticker")
+        known[t] = {"c": t, "n": _sz_text(c.get("fullName"), 60) or t.upper(),
+                    "sym": ((_ch_ticker(sym.lower()) if isinstance(sym, str) else None) or t).upper(),
+                    "memo": _sz_text(extra, 30) if isinstance(extra, str) else "", "chain": chain}
+    pairs = changelly_call(cfg, "getPairs", {"from": "erg"}, timeout=60)
+    targets = [p.get("to") for p in pairs if isinstance(p, dict) and p.get("from") == "erg"] if isinstance(pairs, list) else []
+    out = [known[t] for t in targets if t in known]
+    if not out:
+        raise SwapError("Changelly is not answering right now. Please try again.")
+    front = ["btc", "eth", "usdt20", "usdtrx", "usdc", "xmr", "ltc", "ada", "sol", "bnbbsc", "doge", "trx", "xrp", "bch", "dai"]
+    out.sort(key=lambda c: (front.index(c["c"]) if c["c"] in front else len(front), c["c"]))
+    return {"coins": out[:1500], "erg_ok": erg_ok}
+
+
+def _ch_estimate(cfg, to, amount):
+    """What Changelly would pay for `amount` nanoERG now -> gross payout, its network fee, and the ERG limits."""
+    import decimal
+    est = changelly_call(cfg, "getExchangeAmount", [{"from": "erg", "to": to, "amountFrom": _erg_text(amount)}])
+    e = est[0] if isinstance(est, list) and est and isinstance(est[0], dict) else None
+    gross = _sz_dec(e.get("amountTo")) if e and e.get("from") == "erg" and e.get("to") == to else None
+    if gross is None or gross == "0":
+        raise SwapError("Changelly has no rate for this right now.")
+    fee = _sz_dec(e.get("networkFee")) or "0"
+    net = decimal.Decimal(gross) - decimal.Decimal(fee)
+    if net <= 0:
+        raise SwapError("This amount is too small: Changelly's network fee would take all of it.")
+    return {"gross": gross, "network_fee": fee, "out": format(net.normalize(), "f"),
+            "min": _sz_dec(e.get("minFrom") or e.get("min")) or "0", "max": _sz_dec(e.get("maxFrom") or e.get("max")) or "0"}
+
+
+def _ch_valid(cfg, to, dest, memo=None):
+    """Changelly's own verdict on a payout address: True, False, or None when it gives none."""
+    params = {"currency": to, "address": dest}
+    if memo:
+        params["extraId"] = memo
+    try:
+        r = changelly_call(cfg, "validateAddress", params)
+    except SwapError:
+        return None
+    return bool(r.get("result")) if isinstance(r, dict) and isinstance(r.get("result"), bool) else None
+
+
+def cmd_chquote(req):
+    cfg = req["cfg"]
+    to = _ch_ticker(req.get("to"))
+    if not to or to == "erg":
+        raise SwapError("Choose the coin to receive.")
+    res = _ch_estimate(cfg, to, req_amount(req.get("amount"), "amount"))
+    if req.get("dest"):
+        res["valid"] = _ch_valid(cfg, to, req.get("dest"), req.get("memo") or None)
+    if req.get("address"):
+        req_address(req["address"])
+        res["balance"] = _balance(cfg, req["address"], ERG_ID)
+    return res
+
+
+def _ch_tx_view(r):
+    if not isinstance(r, dict):
+        return None
+    return {"id": r.get("id"), "from": r.get("currencyFrom"), "to": r.get("currencyTo"), "payin": r.get("payinAddress"),
+            "payin_extra": r.get("payinExtraId"), "dest": r.get("payoutAddress"), "dest_extra": r.get("payoutExtraId"),
+            "refund": r.get("refundAddress"), "amount": _sz_dec(r.get("amountExpectedFrom")),
+            "gross": _sz_dec(r.get("amountExpectedTo")), "network_fee": _sz_dec(r.get("networkFee")) or "0",
+            "status": r.get("status"), "paid": _sz_dec(r.get("amountTo")), "payout_hash": _sz_text(r.get("payoutHash"), 120)}
+
+
+def _ch_lookup(cfg, tx_id):
+    r = changelly_call(cfg, "getTransactions", {"id": tx_id, "limit": 1})
+    for t in r if isinstance(r, list) else []:
+        v = _ch_tx_view(t)
+        if v and v["id"] == tx_id:
+            return v
+    return None
+
+
+def cmd_chorder(req):
+    """Open (or re-use) the Changelly exchange for one previewed swap and build the payment to it.
+
+    Called when the wallet fetches the transaction. The exchange Changelly returns must be ours in every
+    field (coins, amount, payout address and memo, no deposit memo, still waiting) and its deposit address
+    must be an ordinary Ergo mainnet address that is not the user's own. Only then is `amount` sent there.
+    """
+    import decimal
+    import re
+    from ergo_lib_python.chain import ErgoBoxCandidate, NetworkPrefix
+    from ergo_lib_python.transaction import ReducedTransaction, TxBuilder
+    from ergo_lib_python.wallet import BoxSelection
+
+    cfg = req["cfg"]
+    _ch_key(cfg)
+    to = _ch_ticker(req.get("to"))
+    dest, memo = req.get("dest"), req.get("memo") or None
+    amount = req_amount(req.get("amount"), "amount")
+    address = req_address(req.get("address"))
+    addr_str = address.to_str(NetworkPrefix.Mainnet)
+    if not to or to == "erg" or not isinstance(dest, str) or not re.fullmatch(r"[A-Za-z0-9:._\-]{10,130}", dest) \
+            or (memo is not None and not (isinstance(memo, str) and re.fullmatch(r"[A-Za-z0-9:._\-]{1,120}", memo))):
+        raise SwapError("Invalid exchange request.")
+    fee = miner_fee(cfg)
+    user_boxes = fetch_user_boxes(cfg, addr_str)
+    if not user_boxes:
+        raise SwapError("No funds found on this address.")
+    chosen, user_erg, user_toks = select_inputs(user_boxes, lambda toks: amount + fee + change_need(len(toks)), None, 0)
+
+    known = req.get("order") if isinstance(req.get("order"), dict) else None
+    order = None
+    if known and isinstance(known.get("uid"), str) and re.fullmatch(r"[A-Za-z0-9]{6,40}", known["uid"]):
+        # the wallet asked before: the same exchange while Changelly still waits for its payment
+        try:
+            seen = _ch_lookup(cfg, known["uid"])
+        except SwapError:
+            seen = None
+        if seen and seen["payin"] == known.get("deposit") and seen["status"] in ("new", "waiting"):
+            order = seen
+    if order is None:
+        if _ch_valid(cfg, to, dest, memo) is False:
+            raise SwapError("Changelly says that is not a valid %s address%s. Nothing was sent." % (to.upper(), " or memo" if memo else ""))
+        est = _ch_estimate(cfg, to, amount)
+        floor = req.get("min_out")
+        if isinstance(floor, str) and _sz_dec(floor) is not None and decimal.Decimal(est["out"]) < decimal.Decimal(floor):
+            raise SwapError("The Changelly rate dropped since the preview. Please preview again.")
+        params = {"from": "erg", "to": to, "address": dest, "amountFrom": _erg_text(amount), "refundAddress": addr_str}
+        if memo:
+            params["extraId"] = memo
+        order = _ch_tx_view(changelly_call(cfg, "createTransaction", params, timeout=60))
+
+    problem = None
+    if not order or not isinstance(order["id"], str) or not re.fullmatch(r"[A-Za-z0-9]{6,40}", order["id"]):
+        problem = "no exchange id"
+    elif order["from"] != "erg" or order["to"] != to:
+        problem = "other coins than asked"
+    elif order["dest"] != dest or (order["dest_extra"] or None) != memo:
+        problem = "another payout address or memo than asked"
+    elif order["amount"] is None or decimal.Decimal(order["amount"]) != decimal.Decimal(_erg_text(amount)):
+        problem = "another amount than asked"
+    elif order["status"] not in ("new", "waiting"):
+        problem = "exchange not waiting for payment"
+    elif order["payin_extra"]:
+        problem = "a deposit memo, which an Ergo payment cannot carry"
+    if problem:
+        sys.stderr.write("sigmaswap.py changelly: exchange refused: %s\n" % problem)
+        raise SwapError("Changelly answered with an exchange that does not match your request. Nothing was sent. Please try again.")
+    try:
+        deposit = req_address(order["payin"])
+    except SwapError:
+        sys.stderr.write("sigmaswap.py changelly: exchange %s has no usable Ergo deposit address\n" % order["id"])
+        raise SwapError("Changelly did not give a usable Ergo deposit address. Nothing was sent.")
+    deposit_str = deposit.to_str(NetworkPrefix.Mainnet)
+    if deposit_str == addr_str:
+        raise SwapError("Changelly did not give a usable Ergo deposit address. Nothing was sent.")
+
+    ctx, height = chain_context(cfg)
+    pay = ErgoBoxCandidate(value=amount, script=deposit.ergo_tree(), creation_height=height)
+    change = user_outputs(address, height, dict(user_toks), user_erg - amount - fee)
+    unsigned = TxBuilder(BoxSelection(chosen, []), [pay] + change, height, fee, address).build()
+    built = json.loads(unsigned.json())["outputs"][0]
+    if built["ergoTree"] != bytes(deposit.ergo_tree()).hex() or int(built["value"]) != amount or built.get("assets"):
+        raise SwapError("The payment could not be prepared. Please try again.")
+    reduced = ReducedTransaction.from_unsigned_tx(unsigned, chosen, [], ctx)
+    out = "0"
+    if order["gross"]:
+        net = decimal.Decimal(order["gross"]) - decimal.Decimal(order["network_fee"])
+        out = format(net.normalize(), "f") if net > 0 else "0"
+    return {
+        "reduced_tx": base64.urlsafe_b64encode(bytes(reduced)).decode("ascii"),
+        "tx_id": hexid(unsigned.id), "address": addr_str, "watch_box": hexid(chosen[0].box_id),
+        "uid": order["id"], "deposit": deposit_str, "amount": str(amount), "out": out,
+        "refund_set": order["refund"] == addr_str, "miner_fee": str(fee),
+    }
+
+
+def cmd_chstatus(req):
+    """Where a Changelly exchange stands: waiting, confirming, exchanging, sending, finished, failed,
+    refunded, hold, overdue or expired."""
+    import re
+    uid = req.get("uid")
+    if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9]{6,40}", uid):
+        raise SwapError("Unknown exchange.")
+    cfg = req["cfg"]
+    st = changelly_call(cfg, "getStatus", {"id": uid})
+    if not isinstance(st, str) or not re.fullmatch(r"[a-z]{3,20}", st):
+        raise SwapError("Changelly is not answering right now. Please try again.")
+    res = {"status": "waiting" if st == "new" else st, "paid": "", "payout_hash": ""}
+    if st in ("finished", "sending"):
+        try:
+            v = _ch_lookup(cfg, uid)
+            # an answer about some other exchange must never be shown as this one
+            if v and v["payin"] == req.get("deposit"):
+                res["paid"], res["payout_hash"] = v["paid"] or "", v["payout_hash"]
+        except SwapError:
+            pass
+    return res
+
+
 # ---------------------------------------------------------------- Lithos ----
 # sigmalithos/: the Lithos mining pool (lithosprotocol.org) from the wallet: pool
 # figures, a miner's payouts, and buying / selling LIT on LithosDex with orders.
@@ -4952,7 +5261,8 @@ COMMANDS = {"health": cmd_health, "pools": cmd_pools, "quote": cmd_quote, "balan
             "sfoffers": cmd_sfoffers, "sfoffernew": cmd_sfoffernew, "sfmatch": cmd_sfmatch, "sfoffercancel": cmd_sfoffercancel,
             "sfaddcollateral": cmd_sfaddcollateral, "ldswap": cmd_ldswap, "ldorders": cmd_ldorders, "ldcancel": cmd_ldcancel,
             "ldstatus": cmd_ldstatus, "lithosstats": cmd_lithosstats, "lithosminer": cmd_lithosminer,
-            "szcoins": cmd_szcoins, "szquote": cmd_szquote, "szorder": cmd_szorder, "szstatus": cmd_szstatus}
+            "szcoins": cmd_szcoins, "szquote": cmd_szquote, "szorder": cmd_szorder, "szstatus": cmd_szstatus,
+            "chcoins": cmd_chcoins, "chquote": cmd_chquote, "chorder": cmd_chorder, "chstatus": cmd_chstatus}
 
 
 def main():

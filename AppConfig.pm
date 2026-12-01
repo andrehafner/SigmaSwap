@@ -93,6 +93,8 @@ sub chain {
         rosen_lock_address    => cfg('ROSEN_LOCK_ADDRESS', ''),     # empty = the address built into sigmaswap.py
         rosen_minfee_nft      => cfg('ROSEN_MINFEE_NFT',   ''),
         swapuz_api_key        => cfg('SWAPUZ_API_KEY', ''),         # SECRET; empty = Swapuz switched off
+        changelly_key_file    => cfg('CHANGELLY_KEY_FILE', ''),     # path of the SECRET key file; empty = Changelly switched off
+        changelly_api_url     => cfg('CHANGELLY_API_URL', ''),      # empty = Changelly's own address
     };
     my $python = cfg('PYTHON', "$ROOT/venv/bin/python");
     my $script = "$ROOT/sigmaswap.py";

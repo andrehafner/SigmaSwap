@@ -180,7 +180,7 @@ If `deploy/sigmaswap.conf` changed, copy it again (step 5). If a Mosaik screen c
 2. **The cache directory must stay outside anything Apache serves.** It holds `mint-secret` (the
    key that signs upload sessions), upload counters, transaction notes and notification lists.
    `/var/lib/sigmaswap` is correct; never point `CACHE_DIR` into `/usr/lib/cgi-bin` or `/var/www`.
-3. **The settings file** holds the Lighthouse and Swapuz keys: `640 root:www-data` (`redeploy.sh` sets it).
+3. **The settings file** holds the Lighthouse and Swapuz keys (the Changelly key is a file of its own, `640 root:www-data` too): `640 root:www-data` (`redeploy.sh` sets it).
 4. **Lighthouse uploads use your account.** The limits and the kill switch (`MINT_UPLOADS=0`) are
    in `sigmaswap.env.example`.
 
@@ -192,6 +192,21 @@ answering `{"success":1,"uploads":0,"max_mb":10}` is correct: uploading only wor
 started in the wallet. The real test is in the wallet: Mint an NFT → Choose file → small picture →
 "File added" → back in the wallet, Preview shows the picture. Files are spooled to `tmp/` in the
 cache directory while they are checked and relayed, then deleted.
+
+**SigmaBridge, Changelly option.** Changelly needs a signing key file instead of a key string. If you made it with
+`tools/changelly_check.py --generate` and Changelly has registered its public values, let the web server read it and
+name it in the settings file:
+
+```bash
+sudo chgrp www-data /etc/sigmaswap/changelly.key && sudo chmod 640 /etc/sigmaswap/changelly.key
+echo 'CHANGELLY_KEY_FILE=/etc/sigmaswap/changelly.key' | sudo tee -a /etc/sigmaswap/sigmaswap.env
+sudo python3 tools/changelly_check.py /etc/sigmaswap/changelly.key     # must list ERG pairs and estimates
+```
+
+Without the setting, or if the file cannot be read, the start screen shows Changelly as not available and everything
+else works. The coin list is cached for ten minutes in `changelly-coins.json`. An exchange is opened only when a wallet
+fetches the transaction to sign. `error.log` records the Changelly exchange id and the payment transaction id for each
+one (`sigmabridge: changelly exchange …`), which is what Changelly support asks for.
 
 **SigmaBridge, Swapuz option.** Set `SWAPUZ_API_KEY` in the settings file (the key from your Swapuz partner
 account) and make sure the server reaches `api.swapuz.com`:

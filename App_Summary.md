@@ -18,6 +18,13 @@
 - **SigmaLP** (`sigmalp/`): add and remove liquidity on the same pools, one direct transaction each.
 - **SigmaBridge** (`sigmabridge/`): send ERG and tokens out of Ergo to Cardano, Ethereum, BNB Chain, Bitcoin Runes,
   Bitcoin, Dogecoin or Firo over the Rosen bridge (an independent project). The app builds Rosen's "lock" transaction.
+- **SigmaBridge, Changelly option**: sells ERG for another coin through Changelly (changelly.com), a custodial
+  exchange, the same way as the Swapuz option below. `chquote` asks for a floating-rate estimate and Changelly's own
+  verdict on the payout address; `chorder` (run when the wallet fetches the transaction) opens the exchange with the
+  user's address as refund address and accepts the answer only if the id is well-formed, the coins, amount, payout
+  address and memo are the ones asked for, there is no deposit memo, the exchange is still waiting, and the deposit
+  address is an ordinary Ergo address other than the user's; then it builds a plain payment to it. Requests are signed
+  (RSA-SHA256) with a private key in the file named by `CHANGELLY_KEY_FILE`, read by the helper and never logged.
 - **SigmaBridge, Swapuz option**: sells ERG for another coin through Swapuz (swapuz.com), a custodial exchange. The
   app opens an order with Swapuz and builds a plain payment of the ERG to that order's deposit address.
 - **SigmaLithos** (`sigmalithos/`): the Lithos mining pool (an independent project). A dashboard from Lithos's public
@@ -257,6 +264,9 @@
   from the gateway directly. Files on IPFS are public and effectively permanent.
 - **Lithos** (third party): `lithosprotocol.org/api/v1` for public pool statistics (no key, nothing sent but the
   request); LithosDex contracts on-chain for LIT orders.
+- **Changelly** (third party, `api.changelly.com/v2`, signing key file in `CHANGELLY_KEY_FILE`): currency list, pairs,
+  estimate, address check, exchange creation, status. Receives the payout address, memo, amount and the user's Ergo
+  address (as refund address).
 - **Swapuz** (third party, `api.swapuz.com`, key in `SWAPUZ_API_KEY`): coin list, rate, order creation, order status.
   Custodial: it receives the user's ERG and pays out another coin. It receives the user's Ergo address (as refund
   address), the payout address and the amount.
@@ -389,6 +399,11 @@
 - **"My mining" recognises Lithos by two contract addresses and one token id built into the code**, taken from
   mainnet transactions. A Lithos redeploy silently empties that screen until the constants are updated. Its net
   figure counts bonds as costs until the matching payout arrives.
+- **Changelly is custodial and outside this service's control**, like Swapuz below. No Changelly exchange has been
+  made from this app: the client was tested against a local stand-in for Changelly's API that verifies the request
+  signatures and can return tampered answers, and the request shapes for the list, pairs and estimate calls are the ones
+  that already worked against the real API with the operator's key. Exchange creation, the address check and the
+  transaction lookup have not been called on the real API.
 - **Swapuz is custodial and outside this service's control.** After the payment, completion, rate, holds for identity
   checks and refunds are Swapuz's. The app's checks ensure the ERG goes to the deposit address Swapuz named for an
   order matching the request; they cannot ensure Swapuz pays. A compromised or wrong Swapuz answer that still names

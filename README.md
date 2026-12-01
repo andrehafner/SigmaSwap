@@ -9,7 +9,7 @@ the app prepares a transaction, and your wallet shows it and signs it.
 | **SigmaSwap** | Swap ERG and tokens on the ErgoDEX liquidity pools: direct swaps, orders, limit orders at a price you set, and token-to-token routes through ERG | `https://my.ergoport.dev/cgi-bin/sigmaswap/` |
 | **SigmaLP** | Add and remove liquidity on the same pools | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmalp/` |
 | **SigmaMint** | Mint your own token or NFT | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmamint/` |
-| **SigmaBridge** | Take funds out of Ergo: ERG and tokens to other chains over the Rosen bridge, or ERG sold for another coin through the Swapuz exchange | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmabridge/` |
+| **SigmaBridge** | Take funds out of Ergo: ERG and tokens to other chains over the Rosen bridge, or ERG sold for another coin through the Changelly or Swapuz exchanges | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmabridge/` |
 | **SigmaStats** | Ergo network figures, a portfolio view of any address, and price alerts. Read-only: it never asks for a signature | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmastats/` |
 | **SigmaLithos** | The Lithos mining pool: a pool dashboard, what a mining address earned, buying or selling LIT on LithosDex, providing liquidity there, and lending collateral to the pool | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmalithos/` |
 | **SigmaFi** | Peer-to-peer loans with SigmaFi V2 bonds: borrow ERG against tokens, fund a request, post a standing offer to lend, repay, add collateral, and collect | `https://my.ergoport.dev/cgi-bin/sigmaswap/sigmafi/` |
@@ -27,7 +27,7 @@ address in a browser shows a short description page.
 - Start with small amounts.
 - There is no warranty of any kind, and the authors accept no liability for losses.
 - It is an independent project. It is not affiliated with or endorsed by ErgoDEX, the Rosen bridge,
-  Lithos, Swapuz, Lighthouse or the Ergo Platform.
+  Lithos, Changelly, Swapuz, Lighthouse or the Ergo Platform.
 
 ### Always read what your wallet shows you
 
@@ -52,6 +52,10 @@ app, do not sign it.
 - **Liquidity providers can lose value** compared with simply holding, when prices move.
 - **Bridge transfers go to the address you type.** If it is wrong, or not yours, the funds are lost.
   The bridge also has a high minimum, because its fees are fixed amounts.
+- **Changelly is a custodial exchange, not a bridge.** It holds your ERG until it pays out the other coin. The
+  rate shown is an estimate, the minimum is around 150 ERG, it waits for 30 Ergo confirmations (about an hour)
+  before it starts, and it can put an exchange on hold and ask for identity documents. Problems with an exchange
+  are between you and Changelly's support, quoting the exchange id the app shows.
 - **Swapuz is a custodial exchange, not a bridge.** It holds your ERG until it pays out the other coin. The
   rate shown is an estimate, there is a high minimum, and Swapuz can put an exchange on hold and ask for
   identity documents. Problems with an exchange are between you and Swapuz (support@swapuz.com).
