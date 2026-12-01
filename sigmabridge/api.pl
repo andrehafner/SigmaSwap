@@ -151,11 +151,7 @@ sub form_view {
         push @kids, label('The bridge is unavailable right now.', 'BODY1', talign => 'CENTER');
         return column(\@kids, id => 'main', padding => 'DEFAULT', spacing => 'DEFAULT');
     }
-    push @kids, child(row([
-        O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-        child(label('A transfer cannot be reversed. If the address on the other chain is wrong, the funds are lost.',
-                    'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-    ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY');
+    push @kids, notice('A transfer cannot be reversed. If the address on the other chain is wrong, the funds are lost.', style => 'BODY2BOLD');
     push @kids, child(card(column([
         child(label('Your Ergo wallet', 'BODY1BOLD'), align => 'START'),
         O(type => 'ErgoAddressChooseButton', id => 'address', value => $s->{address}, onValueChanged => 'reform',    # reloads: the balance shown belongs to it
@@ -182,8 +178,8 @@ sub form_view {
             child(label('Paste it; do not type it. Use an address of your own wallet on that chain, not an exchange deposit '
                         . 'address unless the exchange accepts this token on this chain.', 'BODY2', color => 'SECONDARY'), align => 'START'),
             child(label('Token', 'BODY1BOLD'), align => 'START'),
-            child(O(type => 'DropDownList', id => 'token', value => $t ? $t->{id} : undef, onValueChanged => 'reform',
-                    placeholder => 'Select token', entries => O(map { $_->{id} => $_->{name} } @{ $s->{list} })), align => 'JUSTIFY');
+            child(dd3(O(type => 'DropDownList', id => 'token', value => $t ? $t->{id} : undef, onValueChanged => 'reform',
+                    placeholder => 'Select token', entries => O(map { $_->{id} => $_->{name} } @{ $s->{list} })), searchable => 1), align => 'JUSTIFY');
         push @form,
             child(label('Amount', 'BODY1BOLD'), align => 'START'),
             child(O(type => 'DecimalInputField', id => "amount_$t->{decimals}", value => defined $s->{amount} ? N($s->{amount}) : undef,
@@ -209,7 +205,7 @@ sub act_app {
     out_json(O(
         manifest => O(
             appName => 'SigmaBridge', appDescription => 'Send ERG and tokens from Ergo to other chains over the Rosen bridge.',
-            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(2),
+            iconUrl => "$BASE/icon.png", appVersion => N(APP_VERSION), targetMosaikVersion => N(v3(3, 2)),
             targetCanvasDimension => 'COMPACT_WIDTH', cacheLifetime => N(3600),
             notificationCheckUrl => "$API?action=notify",
         ),
@@ -495,11 +491,8 @@ sub sz_view {
                                 : 'Swapuz is not answering right now. Please try again later.', 'BODY1', talign => 'CENTER');
         return column(\@kids, id => 'main', padding => 'DEFAULT', spacing => 'DEFAULT');
     }
-    push @kids, child(row([
-        O(type => 'Icon', icon => 'WARN', size => 'SMALL', tintColor => 'PRIMARY'),
-        child(label('Swapuz is a company that holds your ERG until it pays out. An exchange cannot be reversed, and a wrong '
-                    . 'receiving address loses the funds.', 'BODY2BOLD', color => 'PRIMARY'), weight => N(1)),
-    ], spacing => 'HALF_DEFAULT'), align => 'JUSTIFY');
+    push @kids, notice('Swapuz is a company that holds your ERG until it pays out. An exchange cannot be reversed, and a wrong '
+                    . 'receiving address loses the funds.', style => 'BODY2BOLD');
     push @kids, child(card(column([
         child(label('Your Ergo wallet', 'BODY1BOLD'), align => 'START'),
         O(type => 'ErgoAddressChooseButton', id => 'address', value => $s->{address}, onValueChanged => 'goSz',
@@ -519,8 +512,8 @@ sub sz_view {
     }
     push @form,
         child(label('You receive', 'BODY1BOLD'), align => 'START'),
-        child(O(type => 'DropDownList', id => 'szcoin', value => $s->{coin} ? $s->{coin}{c} : undef, onValueChanged => 'goSz',
-                placeholder => 'Select coin', entries => O(map { $_->{c} => "$_->{c}  \x{00B7}  $_->{n}" } @{ $list->{coins} })), align => 'JUSTIFY');
+        child(dd3(O(type => 'DropDownList', id => 'szcoin', value => $s->{coin} ? $s->{coin}{c} : undef, onValueChanged => 'goSz',
+                placeholder => 'Select coin', entries => O(map { $_->{c} => "$_->{c}  \x{00B7}  $_->{n}" } @{ $list->{coins} })), searchable => 1), align => 'JUSTIFY');
     if (my $c = $s->{coin}) {
         my $n = $s->{net};
         push @form,
