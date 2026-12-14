@@ -15,6 +15,14 @@
   as unsigned transactions signed in the user's wallet. Its browser page lets a visitor upload the
   NFT's media, which the server checks and relays to Lighthouse (IPFS/Filecoin).
 
+- **SigmaContribute** (`sigmacontribute/`): publish, edit and list community posts and contributor
+  profiles for ergoplatform.org ("EPC 1" format, see `community/README.md` in the ErgoPlatform
+  repository). A post is a new token in the user's own wallet whose registers carry the text; the
+  transaction spends and returns the user's contributor token, which the website checks against its
+  allow list. The app reads that list from `CONTRIBUTE_SITE_URL/community/tokens.json`. Long text
+  is written on the app's browser page and kept on the server (cache directory, 6 hours, tied to a
+  signed session id) until the wallet picks it up. Nothing is uploaded anywhere else.
+
 - **SigmaLP** (`sigmalp/`): add and remove liquidity on the same pools, one direct transaction each.
 - **SigmaBridge** (`sigmabridge/`): send ERG and tokens out of Ergo to Cardano, Ethereum, BNB Chain, Bitcoin Runes,
   Bitcoin, Dogecoin or Firo over the Rosen bridge (an independent project). The app builds Rosen's "lock" transaction.

@@ -2060,6 +2060,374 @@ def cmd_mint(req):
     }
 
 
+# ------------------------------------------------------- SigmaContribute ----
+# Community posts for ergoplatform.org. A post is a token minted by its author in a
+# transaction that spends a contributor token (ids listed in the site's
+# community/tokens.json) and returns it. The format ("EPC 1") is described in the site
+# repository, community/README.md, and the site reads posts with static/js/community.js.
+# What is below follows that script rule for rule, so a post made here is read there:
+#   output 0   the new token (amount 1); R4 "EPC: <title>", R5 summary, R6 "0",
+#              R7 JSON details, R8 first part of the text
+#   output 1   the contributor token, back to the author
+#   output 2.. further parts of the text in R4
+
+EPC_PREFIX = "EPC: "
+EPC_MAX_TEXT = 40000          # stored size limit (after compression)
+EPC_MAX_RAW = 400000          # never unpack more than this
+EPC_FIRST_BOX = 3500          # bytes for all registers of output 0
+EPC_PART = 3700               # text bytes per further box
+EPC_BOX_VALUE = 2000000       # 0.002 ERG: above the minimum for a full 4 KB box
+EPC_PASS_VALUE = 1000000
+EPC_LANGS = ("en", "de", "es", "hu", "id", "it", "pl", "pt", "ru", "sk", "tr", "zh")
+EPC_MAX_POSTS = 30
+
+
+def _epc_site(cfg):
+    url = str(cfg.get("site_url") or "https://ergoplatform.org").rstrip("/")
+    if not url.startswith("https://"):
+        raise SwapError("Service misconfigured.")
+    return url
+
+
+def _epc_lists(cfg):
+    """-> ({contributor token id: name}, set of blocked post ids), from the site itself."""
+    site = _epc_site(cfg)
+    tokens = http_json(site + "/community/tokens.json") or {}
+    block = http_json(site + "/community/blocklist.json") or {}
+    passes = {}
+    for t in tokens.get("tokens") or []:
+        if isinstance(t, dict) and is_hex64(t.get("id")):
+            passes[t["id"]] = str(t.get("name") or "")
+    blocked = set()
+    for a in block.get("articles") or []:
+        i = a if isinstance(a, str) else (a.get("id") if isinstance(a, dict) else None)
+        if is_hex64(i):
+            blocked.add(i)
+    if not passes:
+        raise SwapError("The list of contributors could not be read. Please try again.")
+    return passes, blocked
+
+
+def _coll_bytes(reg):
+    """A Coll[Byte] register as the explorer gives it -> bytes, or None."""
+    s = reg if isinstance(reg, str) else (reg or {}).get("serializedValue")
+    if not isinstance(s, str) or not s.startswith("0e"):
+        return None
+    try:
+        raw = bytes.fromhex(s)
+        n, i = _read_vlq(raw, 1)
+    except (ValueError, IndexError):
+        return None
+    return raw[i:i + n] if i + n <= len(raw) else None
+
+
+def _epc_handle(v):
+    import re
+    return v if isinstance(v, str) and re.match(r"^[A-Za-z0-9_]{1,32}$", v) else ""
+
+
+def _epc_image(v):
+    import re
+    return v if isinstance(v, str) and re.match(r"^https://[^\s\"'<>]{4,300}$", v) else ""
+
+
+def _epc_header(tx, passes, blocked):
+    """Check one transaction against the rules -> the post's header, or None."""
+    if not tx or not tx.get("outputs") or not tx.get("inputs"):
+        return None
+    out = tx["outputs"][0]
+    assets = out.get("assets") or []
+    if not assets or assets[0].get("tokenId") != tx["inputs"][0].get("boxId") or str(assets[0].get("amount")) != "1":
+        return None
+    pass_id = None
+    for i in tx["inputs"]:
+        for a in i.get("assets") or []:
+            if pass_id is None and a.get("tokenId") in passes:
+                pass_id = a["tokenId"]
+    if pass_id is None:
+        return None
+    if not any(o.get("address") == out.get("address") and any(a.get("tokenId") == pass_id for a in o.get("assets") or [])
+               for o in tx["outputs"]):
+        return None
+    regs = out.get("additionalRegisters") or {}
+    name, meta = _coll_bytes(regs.get("R4")), _coll_bytes(regs.get("R7"))
+    if not name or not meta or not name.decode("utf-8", "replace").startswith(EPC_PREFIX):
+        return None
+    try:
+        m = json.loads(meta.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(m, dict) or m.get("epc") != 1 or not isinstance(m.get("title"), str):
+        return None
+    post_id = assets[0]["tokenId"]
+    if post_id in blocked:
+        return None
+    kind = m.get("kind") if m.get("kind") in ("announcement", "profile") else "article"
+    return {
+        "id": post_id, "tx_id": tx.get("id"), "time": int(tx.get("timestamp") or 0), "author": out.get("address"),
+        "pass_id": pass_id, "author_name": passes[pass_id], "title": m["title"][:200], "kind": kind,
+        "lang": m["lang"][:5] if isinstance(m.get("lang"), str) else "", "for_x": m.get("x") == 1,
+        "replaces": m["replaces"] if is_hex64(m.get("replaces")) else "", "xh": _epc_handle(m.get("xh")),
+        "tg": _epc_handle(m.get("tg")), "image": _epc_image(m.get("image")),
+        "summary": (_coll_bytes(regs.get("R5")) or b"").decode("utf-8", "replace")[:600], "_meta": m, "_tx": tx,
+    }
+
+
+def _epc_text(h):
+    import hashlib
+    import zlib
+    m, tx = h["_meta"], h["_tx"]
+    parts = [_coll_bytes((tx["outputs"][0].get("additionalRegisters") or {}).get("R8")) or b""]
+    try:
+        n = min(int(m.get("parts") or 1), 60)
+    except (TypeError, ValueError):
+        n = 1
+    for i in range(1, n):
+        b = _coll_bytes((tx["outputs"][i + 1].get("additionalRegisters") or {}).get("R4")) if i + 1 < len(tx["outputs"]) else None
+        if b is None:
+            raise SwapError("This post is incomplete on chain.")
+        parts.append(b)
+    packed = b"".join(parts)
+    if m.get("sha256") and hashlib.sha256(packed).hexdigest() != m["sha256"]:
+        raise SwapError("This post failed its integrity check.")
+    if m.get("enc") == "deflate":
+        d = zlib.decompressobj(-15)
+        try:
+            packed = d.decompress(packed, EPC_MAX_RAW + 1)
+        except zlib.error:
+            raise SwapError("This post could not be unpacked.")
+        if len(packed) > EPC_MAX_RAW:
+            raise SwapError("This post is too large to unpack.")
+    return packed.decode("utf-8", "replace")
+
+
+def _epc_load(cfg, token_id, passes, blocked):
+    """The post stored in this token, or None. The token id is the id of the first input of its mint transaction."""
+    if not is_hex64(token_id) or token_id in blocked:
+        return None
+    box = explorer(cfg, "boxes/" + token_id) or {}
+    if not box.get("spentTransactionId"):
+        return None
+    h = _epc_header(explorer(cfg, "transactions/" + box["spentTransactionId"]), passes, blocked)
+    return h if h and h["id"] == token_id else None
+
+
+def _epc_public(h):
+    return {k: v for k, v in h.items() if not k.startswith("_")}
+
+
+def _epc_fields(req):
+    """Validate what the author entered -> the fields of a post."""
+    kind = req.get("kind") if req.get("kind") in ("article", "announcement", "profile") else "article"
+    f = {"kind": kind,
+         "title": clean_text(req.get("title"), "title", 400, True).replace("\n", " "),
+         "summary": clean_text(req.get("summary"), "summary", 1200, False).replace("\n", " "),
+         "lang": req.get("lang") if req.get("lang") in EPC_LANGS else "en",
+         "image": (req.get("image") or "").strip() if isinstance(req.get("image"), str) else "",
+         "body": req.get("body") if isinstance(req.get("body"), str) else "",
+         "for_x": bool(req.get("for_x")) and kind != "profile",
+         "replaces": req.get("replaces") if is_hex64(req.get("replaces")) and kind != "profile" else "",
+         "xh": "", "tg": ""}
+    f["body"] = f["body"].replace("\r\n", "\n").replace("\r", "\n")
+    if len(f["title"]) > 100:
+        raise SwapError("The title is too long (100 characters at most).")
+    if len(f["summary"]) > 280:
+        raise SwapError("The summary is too long (280 characters at most).")
+    if f["image"] and not _epc_image(f["image"]):
+        raise SwapError("The image link must start with https://")
+    if kind == "profile":
+        for k in ("xh", "tg"):
+            v = (req.get(k) or "").strip().lstrip("@") if isinstance(req.get(k), str) else ""
+            if v and not _epc_handle(v):
+                raise SwapError("Handles may only contain letters, numbers and underscores.")
+            f[k] = v
+    elif not f["body"].strip():
+        raise SwapError("Write the text of your post.")
+    if len(f["body"].encode("utf-8")) > EPC_MAX_RAW:
+        raise SwapError("This post is too long to store. Shorten the text.")
+    return f
+
+
+def _epc_pack(f):
+    """Everything the transaction needs, plus sizes for the preview."""
+    import hashlib
+    import zlib
+    raw = f["body"].encode("utf-8")
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    z = c.compress(raw) + c.flush()
+    packed, enc = (z, "deflate") if len(z) < len(raw) else (raw, "plain")
+    name = (EPC_PREFIX + f["title"])[:120].encode("utf-8")
+    summary = f["summary"].encode("utf-8")
+    meta = {"epc": 1, "kind": f["kind"], "title": f["title"], "lang": f["lang"], "enc": enc, "size": len(raw),
+            "parts": 1, "sha256": hashlib.sha256(packed).hexdigest()}
+    if f["image"]:
+        meta["image"] = f["image"]
+    if f["kind"] == "profile":
+        for k in ("xh", "tg"):
+            if f[k]:
+                meta[k] = f[k]
+    if f["replaces"]:
+        meta["replaces"] = f["replaces"]           # this post is a new version of that one
+    if f["for_x"]:
+        meta["x"] = 1                              # suggested for the Ergo X account
+
+    def meta_bytes():
+        return json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+    room = max(0, EPC_FIRST_BOX - len(name) - len(summary) - len(meta_bytes()) - 8)
+    parts = [packed[:room]] + [packed[o:o + EPC_PART] for o in range(room, len(packed), EPC_PART)]
+    meta["parts"] = len(parts)
+    too_big = len(packed) > EPC_MAX_TEXT or len(name) + len(summary) + len(meta_bytes()) > EPC_FIRST_BOX
+    return {"name": name, "summary": summary, "meta": meta_bytes(), "parts": parts, "raw_bytes": len(raw),
+            "packed_bytes": len(packed), "too_big": too_big,
+            "locked": EPC_BOX_VALUE * len(parts)}
+
+
+def _epc_user_json(cfg, address):
+    """Unspent boxes of the address as the explorer gives them (with token names)."""
+    items, offset = [], 0
+    while offset < MAX_USER_BOXES_SCANNED:
+        page = explorer(cfg, "boxes/unspent/byAddress/%s?limit=100&offset=%d"
+                        % (urllib.parse.quote(address, safe=""), offset)) or {}
+        got = page.get("items") or []
+        items += got
+        offset += 100
+        if len(got) < 100:
+            break
+    return items
+
+
+def cmd_postinfo(req):
+    """Who is this address to the site: its contributor token, its profile and its posts."""
+    from concurrent.futures import ThreadPoolExecutor
+    cfg = req["cfg"]
+    from ergo_lib_python.chain import NetworkPrefix
+    address = req_address(req.get("address")).to_str(NetworkPrefix.Mainnet)
+    passes, blocked = _epc_lists(cfg)
+    held, candidates = set(), []
+    for b in _epc_user_json(cfg, address):
+        for a in b.get("assets") or []:
+            held.add(a.get("tokenId"))
+            if str(a.get("amount")) == "1" and str(a.get("name") or "").startswith(EPC_PREFIX) and is_hex64(a.get("tokenId")):
+                candidates.append(a["tokenId"])
+    mine = [i for i in passes if i in held]            # in the order of the site's list
+    res = {"address": address, "site": _epc_site(cfg), "posts": [], "profile": None,
+           "pass": {"id": mine[0], "name": passes[mine[0]]} if mine else None}
+    if not candidates:
+        return res
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        found = list(pool.map(lambda i: _epc_load(cfg, i, passes, blocked), candidates[:EPC_MAX_POSTS * 2]))
+    held = [h for h in found if h]
+    by_id = {h["id"]: h for h in held}
+    replaced = set()
+    for h in held:
+        old = by_id.get(h["replaces"])
+        if h["kind"] != "profile" and old and old["pass_id"] == h["pass_id"] and old["kind"] != "profile" and old["time"] <= h["time"]:
+            replaced.add(old["id"])
+            h["edited"] = True
+    profiles = sorted((h for h in held if h["kind"] == "profile"), key=lambda h: -h["time"])
+    if profiles:
+        res["profile"] = _epc_public(profiles[0])
+    posts = sorted((h for h in held if h["kind"] != "profile" and h["id"] not in replaced), key=lambda h: -h["time"])
+    res["posts"] = [_epc_public(h) for h in posts[:EPC_MAX_POSTS]]
+    return res
+
+
+def cmd_posttext(req):
+    """One post with its full text, for editing."""
+    cfg = req["cfg"]
+    passes, blocked = _epc_lists(cfg)
+    h = _epc_load(cfg, req_token_id(req.get("id"), "post"), passes, blocked)
+    if not h:
+        raise SwapError("That post was not found.")
+    res = _epc_public(h)
+    res["body"] = _epc_text(h)
+    return res
+
+
+def cmd_postpack(req):
+    """Sizes and cost of a post, for the preview. No network."""
+    f = _epc_fields(req)
+    p = _epc_pack(f)
+    if p["too_big"]:
+        raise SwapError("This post is too long to store. Shorten the text, title or summary.")
+    return {"fields": f, "raw_bytes": p["raw_bytes"], "packed_bytes": p["packed_bytes"], "boxes": len(p["parts"]),
+            "locked": str(p["locked"] ), "miner_fee": str(miner_fee(req["cfg"]))}
+
+
+def _epc_unsigned(req):
+    """-> (unsigned transaction, input boxes, details). Split from cmd_postbuild so tests can look at the transaction."""
+    from ergo_lib_python.chain import (Constant, ErgoBoxCandidate, NetworkPrefix, NonMandatoryRegisterId,
+                                       Token, TokenId)
+    from ergo_lib_python.transaction import TxBuilder
+    from ergo_lib_python.wallet import BoxSelection
+    R = NonMandatoryRegisterId
+
+    cfg = req["cfg"]
+    address = req_address(req.get("address"))
+    addr_str = address.to_str(NetworkPrefix.Mainnet)
+    fee = miner_fee(cfg)
+    f = _epc_fields(req)
+    p = _epc_pack(f)
+    if p["too_big"]:
+        raise SwapError("This post is too long to store. Shorten the text, title or summary.")
+    passes, blocked = _epc_lists(cfg)
+
+    user_boxes = fetch_user_boxes(cfg, addr_str)
+    if not user_boxes:
+        raise SwapError("No funds found on this address.")
+    held = set(hexid(t.token_id) for b in user_boxes for t in b.tokens)
+    mine = [i for i in passes if i in held]            # in the order of the site's list
+    if not mine:
+        raise SwapError("This address holds no contributor token, so it cannot publish on ergoplatform.org.")
+    pass_id = mine[0]
+    if f["replaces"]:
+        # an edit only counts when it is published with the same contributor token as the original
+        old = _epc_load(cfg, f["replaces"], passes, blocked)
+        if not old or old["pass_id"] not in mine or old["kind"] == "profile":
+            raise SwapError("You can only edit a post that was published with your own contributor token.")
+        pass_id = old["pass_id"]
+
+    data_value = EPC_BOX_VALUE * len(p["parts"])
+
+    def need_erg(toks):
+        return data_value + EPC_PASS_VALUE + fee + change_need(max(0, len(toks) - 1))
+
+    # the box with the contributor token comes first: it is certainly spent, and the id of
+    # the first input becomes the id of the new post
+    chosen, user_erg, user_toks = select_inputs(user_boxes, need_erg, pass_id, 1)
+    ctx, height = chain_context(cfg)
+    token_id = hexid(chosen[0].box_id)
+    tree = address.ergo_tree()
+    post = ErgoBoxCandidate(value=EPC_BOX_VALUE, script=tree, creation_height=height,
+                            tokens=[Token(TokenId(token_id), 1)],
+                            registers={R.R4: Constant(p["name"]), R.R5: Constant(p["summary"]), R.R6: Constant(b"0"),
+                                       R.R7: Constant(p["meta"]), R.R8: Constant(p["parts"][0])})
+    back = ErgoBoxCandidate(value=EPC_PASS_VALUE, script=tree, creation_height=height, tokens=[Token(TokenId(pass_id), 1)])
+    more = [ErgoBoxCandidate(value=EPC_BOX_VALUE, script=tree, creation_height=height, registers={R.R4: Constant(part)})
+            for part in p["parts"][1:]]
+    rest = dict(user_toks)
+    rest[pass_id] -= 1
+    change = user_outputs(address, height, rest, user_erg - data_value - EPC_PASS_VALUE - fee)
+    unsigned = TxBuilder(BoxSelection(chosen, []), [post, back] + more + change, height, fee, address).build()
+    if hexid(unsigned.inputs[0].box_id) != token_id:
+        raise SwapError("The post could not be prepared. Please try again.")
+    return unsigned, chosen, {"ctx": ctx, "address": addr_str, "token_id": token_id, "fee": fee, "fields": f,
+                              "boxes": len(p["parts"]), "locked": data_value, "pass_id": pass_id}
+
+
+def cmd_postbuild(req):
+    from ergo_lib_python.transaction import ReducedTransaction
+    unsigned, chosen, d = _epc_unsigned(req)
+    reduced = ReducedTransaction.from_unsigned_tx(unsigned, chosen, [], d["ctx"])
+    return {
+        "reduced_tx": base64.urlsafe_b64encode(bytes(reduced)).decode("ascii"),
+        "tx_id": hexid(unsigned.id), "address": d["address"], "mode": "mint",
+        "token_id": d["token_id"], "watch_box": d["token_id"], "kind": d["fields"]["kind"], "title": d["fields"]["title"],
+        "miner_fee": str(d["fee"]), "locked": str(d["locked"]), "boxes": d["boxes"],
+    }
+
+
 # ---------------------------------------------------------------- status ----
 
 def _tx_or_none(cfg, tx_id):
@@ -5262,7 +5630,8 @@ COMMANDS = {"health": cmd_health, "pools": cmd_pools, "quote": cmd_quote, "balan
             "sfaddcollateral": cmd_sfaddcollateral, "ldswap": cmd_ldswap, "ldorders": cmd_ldorders, "ldcancel": cmd_ldcancel,
             "ldstatus": cmd_ldstatus, "lithosstats": cmd_lithosstats, "lithosminer": cmd_lithosminer,
             "szcoins": cmd_szcoins, "szquote": cmd_szquote, "szorder": cmd_szorder, "szstatus": cmd_szstatus,
-            "chcoins": cmd_chcoins, "chquote": cmd_chquote, "chorder": cmd_chorder, "chstatus": cmd_chstatus}
+            "chcoins": cmd_chcoins, "chquote": cmd_chquote, "chorder": cmd_chorder, "chstatus": cmd_chstatus,
+            "postinfo": cmd_postinfo, "posttext": cmd_posttext, "postpack": cmd_postpack, "postbuild": cmd_postbuild}
 
 
 def main():

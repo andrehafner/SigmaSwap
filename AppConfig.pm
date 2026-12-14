@@ -95,6 +95,7 @@ sub chain {
         swapuz_api_key        => cfg('SWAPUZ_API_KEY', ''),         # SECRET; empty = Swapuz switched off
         changelly_key_file    => cfg('CHANGELLY_KEY_FILE', ''),     # path of the SECRET key file; empty = Changelly switched off
         changelly_api_url     => cfg('CHANGELLY_API_URL', ''),      # empty = Changelly's own address
+        site_url              => cfg('CONTRIBUTE_SITE_URL', 'https://ergoplatform.org'),    # SigmaContribute: the site whose contributor list is used
     };
     my $python = cfg('PYTHON', "$ROOT/venv/bin/python");
     my $script = "$ROOT/sigmaswap.py";
