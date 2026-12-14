@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SigmaContribute</title>
+<meta name="description" content="Write, publish and edit posts on ergoplatform.org from your Ergo wallet.">
+<!-- Ergo wallets look for this tag: opening this page's URL as a Mosaik dApp loads api.pl -->
+<link rel="mosaik" href="api.pl">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="contribute.css">
+</head>
+<body>
+<header class="top">
+    <img src="icon.png" alt="" width="40" height="40">
+    <div>
+        <h1>SigmaContribute</h1>
+        <p class="sub">Publish on ergoplatform.org from your wallet</p>
+    </div>
+</header>
+
+<main>
+    <section id="editorCard" class="card" hidden>
+        <h2>Write your post</h2>
+        <p>Write or paste the text here, then tap Save. Title, summary and the rest are filled in back in your Ergo wallet.</p>
+        <label for="text" class="hint">Markdown works: <code># Heading</code>, <code>**bold**</code>, <code>[link](https://…)</code>, <code>- list item</code>. Leave an empty line between paragraphs.</label>
+        <textarea id="text" rows="18" spellcheck="true" aria-label="Text of the post"></textarea>
+        <div class="row">
+            <span id="count" class="badge"></span>
+            <button id="save" type="button">Save</button>
+        </div>
+        <p id="saveMsg" class="hint" role="status"></p>
+        <p id="doneMsg" class="done" role="status" hidden>Saved. Go back to your Ergo wallet and tap "I saved the text".</p>
+        <p class="hint">Nothing is published from this page. Your wallet shows the post and signs it. Once published, the text is public and stays in the blockchain's history.</p>
+    </section>
+
+    <section id="expiredCard" class="card" hidden>
+        <h2>This page has expired</h2>
+        <p>Go back to SigmaContribute in your Ergo wallet and tap "Open the editor" again.</p>
+    </section>
+
+    <section class="card">
+        <h2>Open it in your Ergo wallet</h2>
+        <p>SigmaContribute is a Mosaik dApp: it runs inside the Ergo wallet app, where you fill in the post and sign.</p>
+        <ol>
+            <li>Copy the address below.</li>
+            <li>In the Ergo wallet app open <strong>dApps</strong> (Mosaik) and paste it into the address field.</li>
+            <li>Choose the address that holds your contributor token, then "Write a post".</li>
+        </ol>
+        <div class="copy">
+            <input id="appUrl" type="text" readonly aria-label="SigmaContribute dApp address">
+            <button id="copyApp" type="button">Copy</button>
+        </div>
+    </section>
+
+    <section class="card">
+        <h2>Good to know</h2>
+        <ul class="plain">
+            <li><strong>Who can publish.</strong> Wallets that hold an ergoplatform.org contributor token. Ask for one in the Ergo dev or main chat.</li>
+            <li><strong>Where the post lives.</strong> In a token in your own wallet, on the Ergo blockchain. The website reads it from there.</li>
+            <li><strong>Editing.</strong> "Edit" publishes a new version that replaces the old one on the site and keeps its date.</li>
+            <li><strong>Cost.</strong> The Ergo network fee (about 0.001 ERG). A few thousandths of an ERG stay in your wallet with each post.</li>
+            <li><strong>Permanent.</strong> A blockchain keeps its history. Do not publish anything private.</li>
+            <li><strong>Your keys stay yours.</strong> SigmaContribute only prepares the transaction; your wallet shows it and signs it.</li>
+        </ul>
+    </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
