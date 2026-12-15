@@ -2082,6 +2082,9 @@ EPC_LANGS = ("en", "de", "es", "hu", "id", "it", "pl", "pt", "ru", "sk", "tr", "
 EPC_MAX_POSTS = 30
 
 
+EPC_KINDS = ("article", "news", "blog", "announcement", "profile")
+
+
 def _epc_site(cfg):
     url = str(cfg.get("site_url") or "https://ergoplatform.org").rstrip("/")
     if not url.startswith("https://"):
@@ -2162,7 +2165,7 @@ def _epc_header(tx, passes, blocked):
     post_id = assets[0]["tokenId"]
     if post_id in blocked:
         return None
-    kind = m.get("kind") if m.get("kind") in ("announcement", "profile") else "article"
+    kind = m.get("kind") if m.get("kind") in EPC_KINDS else "article"
     return {
         "id": post_id, "tx_id": tx.get("id"), "time": int(tx.get("timestamp") or 0), "author": out.get("address"),
         "pass_id": pass_id, "author_name": passes[pass_id], "title": m["title"][:200], "kind": kind,
@@ -2218,7 +2221,7 @@ def _epc_public(h):
 
 def _epc_fields(req):
     """Validate what the author entered -> the fields of a post."""
-    kind = req.get("kind") if req.get("kind") in ("article", "announcement", "profile") else "article"
+    kind = req.get("kind") if req.get("kind") in EPC_KINDS else "article"
     f = {"kind": kind,
          "title": clean_text(req.get("title"), "title", 400, True).replace("\n", " "),
          "summary": clean_text(req.get("summary"), "summary", 1200, False).replace("\n", " "),

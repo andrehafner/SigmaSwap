@@ -49,6 +49,9 @@ my @LANGS = (en => 'English', de => 'Deutsch', es => "Espa\x{f1}ol", hu => 'Magy
              pl => 'Polski', pt => "Portugu\x{ea}s", ru => "\x{420}\x{443}\x{441}\x{441}\x{43a}\x{438}\x{439}", sk => "Sloven\x{10d}ina",
              tr => "T\x{fc}rk\x{e7}e", zh => "\x{4e2d}\x{6587}");
 my %LANG = @LANGS;
+# the kinds of post, in the order of the Type list (a profile has its own form)
+my @KINDS = qw(article news blog announcement);
+my %KIND_NAME = (article => 'Article', news => 'News', blog => 'Blog post', announcement => 'Announcement');
 
 $CGI::POST_MAX        = 600 * 1024;    # a form post carries the whole text
 $CGI::DISABLE_UPLOADS = 1;
@@ -179,7 +182,7 @@ sub draft_from {
         for my $k (qw(xh tg)) { $d{$k} = trim($v->{$k}); $d{$k} =~ s/^\@//; }
     }
     else {
-        $d{kind}     = 'announcement' if (defined $v->{type} && !ref $v->{type} && $v->{type} eq 'announcement');
+        $d{kind}     = $v->{type} if (defined $v->{type} && !ref $v->{type} && $KIND_NAME{$v->{type}});
         $d{body}     = trim($v->{body});
         $d{body}     = session_text() unless length $d{body};
         $d{for_x}    = is_true($v->{forx}) ? JSON::PP::true : JSON::PP::false;
@@ -261,7 +264,7 @@ sub home_view {
             my $name = $info->{pass}{name};
             push @kids, child(card(column([
                 child(label("\x{2713} Contributor" . (defined $name && length $name ? ": $name" : ''), 'BODY1BOLD', color => 'PRIMARY'), align => 'START'),
-                child(label('Write an article or an announcement. It is saved in a token in your own wallet, and the website reads it from the blockchain.',
+                child(label('Write news, a blog post, an article or an announcement. It is saved in a token in your own wallet, and the website reads it from the blockchain.',
                             'BODY1'), align => 'START'),
                 button('Write a post', 'goPost'),
                 button($info->{profile} ? 'Change my profile' : 'Set up my profile', 'goProfile', style => 'SECONDARY'),
@@ -279,7 +282,7 @@ sub home_view {
                     push @rows,
                         O(type => 'HorizontalRule', vPadding => 'HALF_DEFAULT'),
                         child(label($p->{title}, 'BODY1BOLD', lines => 2), align => 'START'),
-                        hint(day_of($p->{time}) . ($p->{kind} eq 'announcement' ? " \x{b7} Announcement" : '') . ($p->{edited} ? " \x{b7} edited" : '')),
+                        hint(day_of($p->{time}) . " \x{b7} " . ($KIND_NAME{$p->{kind}} || 'Article') . ($p->{edited} ? " \x{b7} edited" : '')),
                         child(row([ button('Edit', $id, style => 'SECONDARY'), button('View', "view$id", style => 'TEXT') ], spacing => 'DEFAULT'), align => 'START');
                 }
                 push @kids, child(card(column(\@rows, padding => 'DEFAULT', spacing => 'HALF_DEFAULT')), align => 'JUSTIFY');
@@ -340,12 +343,12 @@ sub form_view {
         );
     }
     else {
-        my $type = (defined $v->{type} && !ref $v->{type} && $v->{type} eq 'announcement') ? 'announcement' : 'article';
+        my $type = (defined $v->{type} && !ref $v->{type} && $KIND_NAME{$v->{type}}) ? $v->{type} : 'article';
         my $lang = (defined $v->{lang} && !ref $v->{lang} && $LANG{ $v->{lang} }) ? $v->{lang} : 'en';
         @form = (
             head('Type'),
             child(dd3(O(type => 'DropDownList', id => 'type', value => $type, onValueChanged => 'clearResult',
-                        entries => O(article => 'Article', announcement => 'Announcement')), style => 'SEGMENTED'), align => 'JUSTIFY'),
+                        entries => O(map { $_ => $KIND_NAME{$_} } @KINDS))), align => 'JUSTIFY'),
             head('Title'), text_field('title', 'Title of the post', trim($v->{title}), 100, min => 1),
             head('Summary'), text_field('summary', 'One or two sentences', trim($v->{summary}), 280),
             hint('Shown on the list of posts, in wallets and in link previews.'),
@@ -470,7 +473,7 @@ sub act_preview {
         push @rows, kv_row('Telegram', "\@$d->{tg}") if length $d->{tg};
     }
     else {
-        push @rows, kv_row($d->{kind} eq 'announcement' ? 'Announcement' : 'Article', $d->{title}),
+        push @rows, kv_row($KIND_NAME{$d->{kind}} || 'Article', $d->{title}),
                     kv_row('Language', $LANG{ $d->{lang} }),
                     kv_row('Text', fmt_amount(length $d->{body}, 0) . ' characters'),
                     kv_row('Stored as', fmt_amount($pack->{packed_bytes}, 0) . ' bytes in ' . $pack->{boxes} . ($pack->{boxes} == 1 ? ' box' : ' boxes'));
