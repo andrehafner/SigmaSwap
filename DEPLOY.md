@@ -73,7 +73,7 @@ required if HTTPS ends at a proxy (Cloudflare, nginx) in front of Apache.
 
 ```bash
 sudo cp deploy/sigmaswap.conf /etc/apache2/conf-available/sigmaswap.conf
-sudo a2enmod cgid headers
+sudo a2enmod cgid headers deflate
 sudo a2enconf sigmaswap
 sudo apache2ctl configtest && sudo systemctl reload apache2
 ```
@@ -139,6 +139,10 @@ sudo systemctl start sigmaswap-bot.service; systemctl status sigmaswap-bot.servi
 systemctl list-timers sigmaswap-bot.timer --no-pager          # next run within a minute
 sudo journalctl -u sigmaswap-bot.service -n 20 --no-pager     # "filled order ..." lines appear here
 ```
+
+The same run keeps two cached lists fresh, so that no visitor waits for them: the pool list
+(`pools.json`, every two minutes) and the map of all pools that "My liquidity" needs (`lpmap.json`,
+once a day, the slowest request the apps make). `WARM_CACHES=0` switches that part off.
 
 It runs as `www-data` with the same settings file. `ORDER_BOT=0` in the settings file makes every
 run exit immediately; `sudo systemctl disable --now sigmaswap-bot.timer` removes it.

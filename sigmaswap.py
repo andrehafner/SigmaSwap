@@ -70,6 +70,8 @@ MAX_USER_INPUTS = 60
 MAX_USER_BOXES_SCANNED = 300
 MAX_PENDING_CHAIN = 30           # how many unconfirmed swaps on one pool we are willing to build on
 HTTP_TIMEOUT = 15
+# asked when the explorer of EXPLORER_URL does not answer; "" switches the second explorer off
+DEFAULT_EXPLORER_FALLBACK = "https://api-p2p.ergoplatform.com"
 MEMPOOL_TIMEOUT = 4              # mempool data is optional: never let it hold up a quote
 
 
@@ -79,11 +81,12 @@ class SwapError(Exception):
 
 # ---------------------------------------------------------------- http ----
 
-def http_json(url, timeout=HTTP_TIMEOUT):
+def http_json(url, timeout=HTTP_TIMEOUT, attempts=None):
     """GET a JSON document. None for 404. One retry on a network hiccup (never for the
     short, optional mempool lookups, which pass their own small timeout)."""
     req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "sigmaswap/1"})
-    attempts = 2 if timeout >= HTTP_TIMEOUT else 1
+    if attempts is None:
+        attempts = 2 if timeout >= HTTP_TIMEOUT else 1
     for attempt in range(attempts):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -98,8 +101,66 @@ def http_json(url, timeout=HTTP_TIMEOUT):
                 raise
 
 
+# The explorer is the one outside service every screen depends on. When it does not answer,
+# the same request goes to a second explorer (EXPLORER_FALLBACK_URL). Once the first one has
+# failed, the rest of this run uses the second one right away: a command makes several
+# requests and should not wait for the same timeout each time.
+_explorer_failed = set()
+
+
 def explorer(cfg, path, timeout=HTTP_TIMEOUT):
-    return http_json(cfg["explorer_url"].rstrip("/") + "/api/v1/" + path, timeout)
+    primary = cfg["explorer_url"].rstrip("/")
+    fallback = (cfg.get("explorer_fallback_url") or "").rstrip("/")
+    # no second explorer, or a short optional lookup (mempool): one explorer, as before
+    if not fallback or fallback == primary or timeout < HTTP_TIMEOUT:
+        return http_json(primary + "/api/v1/" + path, timeout)
+    if primary not in _explorer_failed:
+        try:
+            return http_json(primary + "/api/v1/" + path, timeout, attempts=1)
+        except urllib.error.HTTPError as e:
+            if e.code < 500:           # the request itself is wrong: the other explorer would say the same
+                raise
+            reason = "HTTP %d" % e.code
+        except (urllib.error.URLError, OSError) as e:
+            reason = str(e)[:120]
+        _explorer_failed.add(primary)
+        sys.stderr.write("sigmaswap.py: explorer %s failed (%s), using the fallback explorer\n" % (primary, reason))
+    return http_json(fallback + "/api/v1/" + path, timeout)
+
+
+def explorer_pages(cfg, path, max_items, timeout=HTTP_TIMEOUT):
+    """All items of a paged explorer list, up to max_items. `path` comes without limit and offset.
+
+    The first page says how many items there are; the remaining pages are fetched side by
+    side. A list of ten pages then takes about as long as two requests, not ten.
+    """
+    page_size = 100
+    sep = "&" if "?" in path else "?"
+
+    def page(offset):
+        return explorer(cfg, "%s%slimit=%d&offset=%d" % (path, sep, page_size, offset), timeout) or {}
+
+    first = page(0)
+    items = list(first.get("items") or [])
+    if len(items) < page_size:
+        return items
+    total = int(first.get("total") or 0)
+    if total <= 0:                     # no count given: page through one after the other
+        offset = page_size
+        while offset < max_items:
+            more = page(offset).get("items") or []
+            items.extend(more)
+            offset += page_size
+            if len(more) < page_size:
+                break
+        return items
+    offsets = list(range(page_size, min(total, max_items), page_size))
+    if offsets:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(6, len(offsets))) as pool:
+            for more in pool.map(page, offsets):       # results come back in page order
+                items.extend(more.get("items") or [])
+    return items
 
 
 # ------------------------------------------------------------ validation ----
@@ -309,9 +370,21 @@ def impact_bps(amount_in, amount_out, r_in, r_out, fee_num):
 
 def cmd_quote(req):
     cfg = req["cfg"]
-    pool = load_pool(cfg, req_token_id(req.get("pool"), "pool"))
+    pool_id = req_token_id(req.get("pool"), "pool")
     from_id = req_token_id(req.get("from"), "token")
     amount = req_amount(req.get("amount"), "amount")
+    # The balance does not depend on the pool: it is read while the pool is loaded.
+    # `tokens` asks for several balances at once (the screen shows pay and receive token).
+    balance_job, wanted = None, None
+    if req.get("address"):
+        req_address(req["address"])
+        if isinstance(req.get("tokens"), list):
+            wanted = [req_token_id(t, "token") for t in req["tokens"][:20]]
+        from concurrent.futures import ThreadPoolExecutor
+        executor = ThreadPoolExecutor(max_workers=1)
+        balance_job = executor.submit(_balances, cfg, req["address"])
+        executor.shutdown(wait=False)
+    pool = load_pool(cfg, pool_id)
     to_id, out, r_in, r_out = pool.quote(from_id, amount)
     res = {
         "pool": pool.nft, "kind": pool.kind, "from": from_id, "to": to_id,
@@ -325,9 +398,11 @@ def cmd_quote(req):
         op = order_params(cfg)
         res["order"] = {"min_ex_fee": str(op["min_ex_fee"]), "max_ex_fee": str(op["max_ex_fee"]),
                         "extra": str(op["extra"])}
-    if req.get("address"):
-        req_address(req["address"])
-        res["balance"] = _balance(cfg, req["address"], from_id)
+    if balance_job:
+        have = balance_job.result()
+        res["balance"] = str(have.get(from_id, 0))
+        if wanted is not None:
+            res["balances"] = {i: str(have.get(i, 0)) for i in wanted}
     return res
 
 
@@ -337,11 +412,17 @@ def cmd_balance(req):
     wanted = req.get("tokens")
     if isinstance(wanted, list):
         ids = [req_token_id(t, "token") for t in wanted[:20]]
-        bal = explorer(req["cfg"], "addresses/%s/balance/confirmed" % urllib.parse.quote(req["address"], safe="")) or {}
-        have = {t.get("tokenId"): int(t.get("amount", 0)) for t in bal.get("tokens") or []}
-        have[ERG_ID] = int(bal.get("nanoErgs", 0))
+        have = _balances(req["cfg"], req["address"])
         return {"balances": {i: str(have.get(i, 0)) for i in ids}}
     return {"balance": _balance(req["cfg"], req["address"], req_token_id(req.get("token"), "token"))}
+
+
+def _balances(cfg, address):
+    """{token id: confirmed amount} of an address, ERG under ERG_ID. One explorer call."""
+    bal = explorer(cfg, "addresses/%s/balance/confirmed" % urllib.parse.quote(address, safe="")) or {}
+    have = {t.get("tokenId"): int(t.get("amount", 0)) for t in bal.get("tokens") or []}
+    have[ERG_ID] = int(bal.get("nanoErgs", 0))
+    return have
 
 
 def _balance(cfg, address, token_id):
@@ -960,24 +1041,21 @@ def cmd_orders(req):
     address = req_address(req.get("address"))
     pk = bytes(pk_constant(address))
     found = []
-    for template_hash in (ORDER_SELL_TEMPLATE_HASH, ORDER_BUY_TEMPLATE_HASH):
-        offset = 0
-        while offset < MAX_ORDERS_SCANNED:
-            page = explorer(cfg, "boxes/unspent/byErgoTreeTemplateHash/%s?limit=100&offset=%d"
-                            % (template_hash, offset)) or {}
-            items = page.get("items") or []
-            for b in items:
-                # cheap pre-filter: the key is embedded in the script
-                if pk.hex() not in (b.get("ergoTree") or ""):
-                    continue
-                o = parse_order(b, pk)
-                if o:
-                    del o["box"]
-                    o["height"] = int(b.get("settlementHeight") or 0)
-                    found.append(o)
-            offset += 100
-            if len(items) < 100:
-                break
+    from concurrent.futures import ThreadPoolExecutor
+    hashes = (ORDER_SELL_TEMPLATE_HASH, ORDER_BUY_TEMPLATE_HASH)
+    with ThreadPoolExecutor(max_workers=len(hashes)) as pool:      # sell and buy orders at the same time
+        lists = list(pool.map(lambda h: explorer_pages(
+            cfg, "boxes/unspent/byErgoTreeTemplateHash/%s" % h, MAX_ORDERS_SCANNED), hashes))
+    for items in lists:
+        for b in items:
+            # cheap pre-filter: the key is embedded in the script
+            if pk.hex() not in (b.get("ergoTree") or ""):
+                continue
+            o = parse_order(b, pk)
+            if o:
+                del o["box"]
+                o["height"] = int(b.get("settlementHeight") or 0)
+                found.append(o)
     found.sort(key=lambda o: -o["height"])
     return {"orders": found[:20]}
 
@@ -1149,8 +1227,9 @@ def cmd_lpquote(req):
                     "share_bps": lp * 10000 // (supply + lp)})
         if req.get("address"):
             req_address(req["address"])
-            res["x_balance"] = _balance(cfg, req["address"], pool.x_id)
-            res["y_balance"] = _balance(cfg, req["address"], pool.y_id)
+            have = _balances(cfg, req["address"])        # one explorer call for both sides
+            res["x_balance"] = str(have.get(pool.x_id, 0))
+            res["y_balance"] = str(have.get(pool.y_id, 0))
     return res
 
 
@@ -1245,20 +1324,21 @@ def cmd_lpmap(req):
     from ergo_lib_python.ergo_tree import ErgoTree
     cfg = req["cfg"]
     mapping = {}
-    for tree_hex, n_tokens in ((N2T_POOL_TREE, 3), (T2T_POOL_TREE, 4)):
+    kinds = ((N2T_POOL_TREE, 3), (T2T_POOL_TREE, 4))
+
+    def boxes(tree_hex):
         addr = Address.recreate_from_ergo_tree(ErgoTree.from_bytes(bytes.fromhex(tree_hex))).to_str(NetworkPrefix.Mainnet)
-        offset = 0
-        while offset < 3000:
-            page = explorer(cfg, "boxes/unspent/byAddress/%s?limit=100&offset=%d"
-                            % (urllib.parse.quote(addr, safe=""), offset)) or {}
-            items = page.get("items") or []
-            for b in items:
-                assets = b.get("assets") or []
-                if len(assets) == n_tokens and int(assets[0].get("amount", 0)) == 1 and b.get("ergoTree") == tree_hex:
-                    mapping[assets[1]["tokenId"]] = assets[0]["tokenId"]
-            offset += 100
-            if len(items) < 100:
-                break
+        # these pages are large and the explorer takes several seconds for each
+        return explorer_pages(cfg, "boxes/unspent/byAddress/%s" % urllib.parse.quote(addr, safe=""), 3000, 40)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(kinds)) as pool:       # both pool contracts at the same time
+        lists = list(pool.map(lambda k: boxes(k[0]), kinds))
+    for (tree_hex, n_tokens), items in zip(kinds, lists):
+        for b in items:
+            assets = b.get("assets") or []
+            if len(assets) == n_tokens and int(assets[0].get("amount", 0)) == 1 and b.get("ergoTree") == tree_hex:
+                mapping[assets[1]["tokenId"]] = assets[0]["tokenId"]
     if not mapping:
         raise SwapError("Pool data is unavailable right now.")
     return {"map": mapping}
@@ -1793,6 +1873,7 @@ def bot_main():
         return 0
     cfg = {
         "explorer_url": env.get("EXPLORER_URL") or "https://api.ergoplatform.com",
+        "explorer_fallback_url": env.get("EXPLORER_FALLBACK_URL", DEFAULT_EXPLORER_FALLBACK),
         "miner_fee": int(env.get("MINER_FEE") or 1100000),
         "order_min_ex_fee": int(env.get("ORDER_MIN_EX_FEE") or 6000000),
         "order_miner_fee": int(env.get("ORDER_MINER_FEE") or 2000000),
@@ -1811,7 +1892,56 @@ def bot_main():
                 sys.stderr.write("sigmaswap.py bot: %d price alert(s) reached\n" % res["hit"])
         except Exception as e:
             sys.stderr.write("sigmaswap.py bot: price alerts skipped: %s: %s\n" % (type(e).__name__, str(e)[:200]))
+    if (env.get("WARM_CACHES", "1") or "1") != "0":
+        warm_caches(env, cfg, cache)
     return 0
+
+
+def warm_caches(env, cfg, cache):
+    """Keeps the lists the apps cache fresh, so that no visitor has to wait for them.
+
+    The apps (MosaikKit.pm get_pools, sigmalp/api.pl lp_map) read these files and only build
+    a list themselves when its file is missing or too old. Written here a little before
+    that age, they never are:
+      pools.json   the liquid pools, {"pools": [...]}           app builds it after POOLS_TTL (180 s)
+      lpmap.json   {LP token id: pool id} of every pool          app builds it after a day; it is
+                   the slowest request there is, half a minute of explorer pages
+    """
+    import os
+    import time
+
+    def age(path):
+        try:
+            return time.time() - os.stat(path).st_mtime
+        except OSError:
+            return float("inf")
+
+    def write(path, data):
+        tmp = "%s.%d" % (path, os.getpid())
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+
+    try:
+        pools_file = os.path.join(cache, "pools.json")
+        ttl = float(env.get("POOLS_TTL") or 180)
+        if age(pools_file) > ttl * 0.5:
+            cfg.setdefault("pools_api_url", env.get("POOLS_API_URL") or "https://api.ergodex.io/v1/amm/pools/stats")
+            cfg.setdefault("min_tvl_usd", env.get("MIN_TVL_USD") or 100)
+            write(pools_file, {"pools": cmd_pools({"cfg": cfg})["pools"]})
+    except Exception as e:
+        sys.stderr.write("sigmaswap.py bot: pool list not refreshed: %s: %s\n" % (type(e).__name__, str(e)[:200]))
+
+    try:
+        map_file = os.path.join(cache, "lpmap.json")
+        attempt_file = os.path.join(cache, "lpmap.attempt")
+        # the day-long lifetime is the app's; a failed attempt is not repeated for half an hour
+        if age(map_file) > 20 * 3600 and age(attempt_file) > 1800:
+            with open(attempt_file, "w") as f:
+                f.write(str(int(time.time())))
+            write(map_file, cmd_lpmap({"cfg": cfg})["map"])
+    except Exception as e:
+        sys.stderr.write("sigmaswap.py bot: pool map not refreshed: %s: %s\n" % (type(e).__name__, str(e)[:200]))
 
 
 # ------------------------------------------------------------------ mint ----
@@ -4482,11 +4612,18 @@ def cmd_lithosminer(req):
         return sum(int(a.get("amount", 0)) for b in mine for a in b.get("assets") or [] if a.get("tokenId") == token)
 
     events, scanned, oldest, total = [], 0, 0, 0
-    for offset in (0, 100):          # the full format is needed (who the other boxes belong to), about 2 MB a page
-        page = explorer(cfg, "addresses/%s/transactions?limit=100&offset=%d"
+
+    def tx_page(offset):             # the full format is needed (who the other boxes belong to), about 2 MB a page
+        return explorer(cfg, "addresses/%s/transactions?limit=100&offset=%d"
                         % (urllib.parse.quote(addr, safe=""), offset), 40) or {}
+
+    # both pages are asked for at the same time: each takes the explorer several seconds
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pages = list(pool.map(tx_page, (0, 100)))
+    for page in pages:
         items = page.get("items") or []
-        total = int(page.get("total") or 0)
+        total = int(page.get("total") or 0) or total
         for t in items:
             scanned += 1
             ins, outs = t.get("inputs") or [], t.get("outputs") or []

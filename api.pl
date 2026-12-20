@@ -525,11 +525,21 @@ sub act_home { mosaik_replace(home_view(registry())) }
 
 # What the address holds of the pay token (returned) and of the receive token (left in
 # $s->{to_balance}), read in one call whenever a token or the address is chosen.
+# Balances that came along with the price (fill_price), so they are not asked for twice:
+# { address => ..., balances => { token id => amount } }
+my $PRICE_BALANCES;
+
 sub lookup_balance {
     my ($s) = @_;
     return undef unless $s->{address} && $s->{from};
     my @ids = ($s->{from}, (defined $s->{to} && $s->{to} ne $s->{from}) ? $s->{to} : ());
-    my $r = chain('balance', { address => $s->{address}, tokens => \@ids });
+    my $r;
+    if ($PRICE_BALANCES && $PRICE_BALANCES->{address} eq $s->{address}
+        && !grep { !defined $PRICE_BALANCES->{balances}{$_} } @ids) {
+        $r = { ok => 1, balances => $PRICE_BALANCES->{balances} };
+    } else {
+        $r = chain('balance', { address => $s->{address}, tokens => \@ids });
+    }
     return undef unless $r->{ok} && ref $r->{balances} eq 'HASH';
     my $to = defined $s->{to} ? $r->{balances}{ $s->{to} } : undef;
     $s->{to_balance} = $to if defined $to && $to =~ /^\d+\z/;
@@ -543,7 +553,11 @@ sub fill_price {
     my ($reg, $s, $force) = @_;
     return unless $LIMIT && defined $s->{from} && defined $s->{to};
     my $pool = $reg->{pair}{ $s->{from} }{ $s->{to} } or return;
-    my $q = chain('quote', { pool => $pool->{id}, from => $s->{from}, amount => $s->{amount} // '1' });
+    # with an address, the same call reads the balances of both tokens while it loads the pool
+    my $q = chain('quote', { pool => $pool->{id}, from => $s->{from}, amount => $s->{amount} // '1',
+                             ($s->{address} ? (address => $s->{address}, tokens => [ $s->{from}, $s->{to} ]) : ()) });
+    $PRICE_BALANCES = { address => $s->{address}, balances => $q->{balances} }
+        if $q->{ok} && $s->{address} && ref $q->{balances} eq 'HASH';
     return unless $q->{ok} && ($q->{reserve_in} // '') =~ /^[1-9]\d*\z/ && ($q->{reserve_out} // '') =~ /^\d+\z/;
     my ($df, $dt) = ($reg->{tokens}{ $s->{from} }{decimals}, $reg->{tokens}{ $s->{to} }{decimals});
     my $spot = Math::BigInt->new($q->{reserve_out})->bmul($q->{fee_num})->bmul(Math::BigInt->new(10)->bpow($df + 9));
