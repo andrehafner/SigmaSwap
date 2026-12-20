@@ -74,6 +74,11 @@ sub base_url {
     return $base;
 }
 
+sub _fallback_explorer {
+    my $url = cfg('EXPLORER_FALLBACK_URL', 'https://api-p2p.ergoplatform.com');
+    return ($url =~ m{^https?://}i) ? $url : '';    # "none", "off", ... : no second explorer
+}
+
 # Run sigmaswap.py with a shell-free, list-form exec. The request goes in as JSON
 # on stdin and the response is CAPTURED from stdout (it can never leak into the
 # CGI response). The helper's stderr goes to the Apache error log.
@@ -83,6 +88,8 @@ sub chain {
     my %req = %{ $req || {} };
     $req{cfg} = {
         explorer_url  => cfg('EXPLORER_URL',  'https://api.ergoplatform.com'),
+        # asked when the explorer above does not answer; EXPLORER_FALLBACK_URL=none switches it off
+        explorer_fallback_url => _fallback_explorer(),
         pools_api_url => cfg('POOLS_API_URL', 'https://api.ergodex.io/v1/amm/pools/stats'),
         min_tvl_usd   => cfg('MIN_TVL_USD',   100) + 0,
         miner_fee     => cfg('MINER_FEE',     1100000) + 0,
@@ -100,6 +107,11 @@ sub chain {
     my $python = cfg('PYTHON', "$ROOT/venv/bin/python");
     my $script = "$ROOT/sigmaswap.py";
     my $timeout = $timeout_override || (cfg('HELPER_TIMEOUT', 40) + 0);
+    # The wallet gives an app 45 seconds to answer (10 in wallets up to 2.5.2). A helper that is
+    # allowed to run longer keeps working for a visitor who already saw a timeout, so no call
+    # gets more than this, whatever it asks for. The visitor then gets a clear "try again".
+    my $max = cfg('HELPER_TIMEOUT_MAX', 40) + 0;
+    $timeout = $max if $max > 0 && $timeout > $max;
 
     my ($out, $pid) = ('', undef);
     my $ok = eval {

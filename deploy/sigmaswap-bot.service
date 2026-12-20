@@ -18,7 +18,10 @@ User=www-data
 Group=www-data
 Environment=APP_ENV_FILE=/etc/sigmaswap/sigmaswap.env
 ExecStart=/usr/lib/cgi-bin/sigmaswap/venv/bin/python -I -B /usr/lib/cgi-bin/sigmaswap/sigmaswap.py bot
-TimeoutStartSec=50
+# A pass also refreshes the lists the apps cache (WARM_CACHES). Once a day that includes the
+# map of all pools, which takes the explorer up to half a minute. The timer does not start a
+# second pass while one is running.
+TimeoutStartSec=110
 Nice=10
 NoNewPrivileges=true
 PrivateTmp=true
